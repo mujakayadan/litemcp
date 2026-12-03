@@ -1,0 +1,31 @@
+{
+  "name": "litemcp",
+  "version": "0.1.0",
+  "description": "Compatibility library and compiler for AI coding harnesses: normalize lifecycle hooks, MCP configs, skills, rules, agents, and plugin bundles across Cursor, Antigravity, Claude Code, and Codex.",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@11.20.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "litemcp": "./src/cli.ts"
+  },
+  "scripts": {
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "biome ci . && pnpm run typecheck && pnpm test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

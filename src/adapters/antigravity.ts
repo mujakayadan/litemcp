@@ -1,0 +1,634 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { parseFrontmatter, serializeFrontmatter } from "../frontmatter.ts";
+import type {
+  AuthorInfo,
+  CanonicalAgent,
+  CanonicalHookEntry,
+  CanonicalHookEvent,
+  CanonicalMcpServer,
+  CanonicalPlugin,
+  CanonicalRule,
+  CompileOptions,
+  CompileResult,
+  DiagnosticWarning,
+  McpVariable,
+  RepositoryInfo,
+  RuleTrigger,
+} from "../types.ts";
+import {
+  copyPluginRuntime,
+  ensureDir,
+  inferFirstLineDescription,
+  mapToolsToAntigravity,
+  normalizeAntigravityGlobs,
+  readJsonObject,
+  readSkillsDirectory,
+  resolveCwdPath,
+  resolveRootTokens,
+  toReadableTitle,
+  writeJsonFile,
+  writeSkillsDirectory,
+  writeTextFile,
+} from "./shared.ts";
+
+const RULE_BYTES_CAP = 24_000;
+const EDIT_TOOL_MATCHER =
+  "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file";
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function asBoolean(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function asStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out = value.filter((item): item is string => typeof item === "string");
+  return out.length > 0 ? out : undefined;
+}
+
+function asStringRecord(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseAuthor(value: unknown): AuthorInfo | undefined {
+  if (typeof value === "string" && value.trim()) return { name: value.trim() };
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    const name = asString(rec.name);
+    if (name) return { name, url: asString(rec.url) };
+  }
+  return undefined;
+}
+
+function parseRepository(value: unknown): RepositoryInfo | undefined {
+  if (typeof value === "string" && value.trim()) return { url: value.trim() };
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    const url = asString(rec.url);
+    if (url) return { type: asString(rec.type), url };
+  }
+  return undefined;
+}
+
+/** Detect whether a directory is an Antigravity native plugin. */
+export function isAntigravityPluginDir(dir: string): boolean {
+  return existsSync(join(dir, "plugin.json")) && !existsSync(join(dir, ".cursor-plugin"));
+}
+
+function readAntigravityMcp(mcpPath: string): CanonicalMcpServer[] {
+  if (!existsSync(mcpPath)) return [];
+  const doc = readJsonObject(mcpPath);
+  const rawServers = doc.mcpServers;
+  if (!rawServers || typeof rawServers !== "object" || Array.isArray(rawServers)) return [];
+
+  const servers: CanonicalMcpServer[] = [];
+  for (const [name, raw] of Object.entries(rawServers)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const spec = raw as Record<string, unknown>;
+    const rawVars = Array.isArray(spec.variables) ? spec.variables : undefined;
+    const variables: McpVariable[] | undefined = rawVars
+      ? rawVars
+          .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
+          .map((v) => ({
+            name: asString(v.name) ?? "",
+            title: asString(v.title) ?? "",
+            description: asString(v.description),
+          }))
+          .filter((v) => v.name !== "")
+      : undefined;
+
+    servers.push({
+      name,
+      command: asString(spec.command),
+      args: asStringArray(spec.args),
+      env: asStringRecord(spec.env),
+      cwd: asString(spec.cwd),
+      url: asString(spec.url) ?? asString(spec.serverUrl),
+      headers: asStringRecord(spec.headers),
+      disabled: asBoolean(spec.disabled),
+      variables: variables && variables.length > 0 ? variables : undefined,
+    });
+  }
+  return servers;
+}
+
+function mapAntigravityEvent(
+  eventName: string,
+  matcher: string | undefined,
+): CanonicalHookEvent | undefined {
+  switch (eventName) {
+    case "SessionStart":
+      return "sessionStart";
+    case "PreInvocation":
+      return "beforePrompt";
+    case "Stop":
+      return "stop";
+    case "PreToolUse":
+      if (matcher === "run_command") return "beforeShell";
+      if (matcher === "*" || matcher === "") return "beforeMcp";
+      return "preToolUse";
+    case "PostToolUse":
+      if (matcher === "run_command") return "afterShell";
+      if (matcher?.includes("edit_file")) return "afterFileEdit";
+      if (matcher === "*" || matcher === "") return "afterMcp";
+      return "postToolUse";
+    default:
+      return undefined;
+  }
+}
+
+function readAntigravityHooks(hooksPath: string): CanonicalHookEntry[] {
+  if (!existsSync(hooksPath)) return [];
+  const doc = readJsonObject(hooksPath);
+  const entries: CanonicalHookEntry[] = [];
+
+  for (const [groupName, rawGroup] of Object.entries(doc)) {
+    if (!rawGroup || typeof rawGroup !== "object" || Array.isArray(rawGroup)) continue;
+    const group = rawGroup as Record<string, unknown>;
+    if (group.enabled === false) continue;
+
+    for (const [eventName, rawList] of Object.entries(group)) {
+      if (eventName === "enabled" || !Array.isArray(rawList)) continue;
+      if (eventName === "PreToolUse" || eventName === "PostToolUse") {
+        for (const item of rawList) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+          const groupItem = item as Record<string, unknown>;
+          const matcher = asString(groupItem.matcher);
+          const event = mapAntigravityEvent(eventName, matcher);
+          const handlers = Array.isArray(groupItem.hooks) ? groupItem.hooks : [];
+          if (!event) continue;
+          for (const h of handlers) {
+            if (!h || typeof h !== "object" || Array.isArray(h)) continue;
+            const handler = h as Record<string, unknown>;
+            const command = asString(handler.command);
+            if (!command) continue;
+            entries.push({
+              name: groupName,
+              event,
+              command,
+              toolMatcher: matcher,
+              timeoutSec: typeof handler.timeout === "number" ? handler.timeout : undefined,
+            });
+          }
+        }
+      } else {
+        const event = mapAntigravityEvent(eventName, undefined);
+        if (!event) continue;
+        for (const h of rawList) {
+          if (!h || typeof h !== "object" || Array.isArray(h)) continue;
+          const handler = h as Record<string, unknown>;
+          const command = asString(handler.command);
+          if (!command) continue;
+          entries.push({
+            name: groupName,
+            event,
+            command,
+            timeoutSec: typeof handler.timeout === "number" ? handler.timeout : undefined,
+          });
+        }
+      }
+    }
+  }
+  return entries;
+}
+
+function readAntigravityRules(rulesDir: string): CanonicalRule[] {
+  if (!existsSync(rulesDir)) return [];
+  const rules: CanonicalRule[] = [];
+  for (const entry of readdirSync(rulesDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const filePath = join(rulesDir, entry.name);
+    const parsed = parseFrontmatter(readFileSync(filePath, "utf8"));
+    const triggerVal = asString(parsed.data.trigger);
+    const trigger: RuleTrigger =
+      triggerVal === "always_on" ||
+      triggerVal === "glob" ||
+      triggerVal === "model_decision" ||
+      triggerVal === "manual"
+        ? triggerVal
+        : "always_on";
+    const rawGlobs = parsed.data.globs;
+    const globs =
+      typeof rawGlobs === "string" && rawGlobs.trim()
+        ? rawGlobs.split(",").map((s) => s.trim())
+        : Array.isArray(rawGlobs)
+          ? rawGlobs
+          : undefined;
+    rules.push({
+      name: entry.name.replace(/\.md$/, ""),
+      description: asString(parsed.data.description),
+      trigger,
+      globs,
+      content: parsed.body,
+      sourcePath: filePath,
+    });
+  }
+  return rules;
+}
+
+function readAntigravityAgents(agentsDir: string): CanonicalAgent[] {
+  if (!existsSync(agentsDir)) return [];
+  const agents: CanonicalAgent[] = [];
+  for (const entry of readdirSync(agentsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const filePath = join(agentsDir, entry.name);
+    const parsed = parseFrontmatter(readFileSync(filePath, "utf8"));
+    const fallbackName = entry.name.replace(/\.md$/, "");
+    const name = asString(parsed.data.name) ?? fallbackName;
+    const description =
+      asString(parsed.data.description) ?? inferFirstLineDescription(parsed.body, name);
+    const tools = Array.isArray(parsed.data.tools) ? parsed.data.tools : undefined;
+    agents.push({
+      name,
+      description,
+      prompt: parsed.body,
+      readonly: tools
+        ? !tools.some((t) => t === "edit_file" || t === "write_file" || t === "run_command")
+        : undefined,
+      tools,
+      sourcePath: filePath,
+    });
+  }
+  return agents;
+}
+
+/** Read an Antigravity native plugin directory into the canonical plugin representation. */
+export function readAntigravityPlugin(pluginDir: string): CanonicalPlugin {
+  const sourceDir = resolve(pluginDir);
+  const manifestPath = join(sourceDir, "plugin.json");
+  const manifest = existsSync(manifestPath) ? readJsonObject(manifestPath) : {};
+
+  return {
+    name: asString(manifest.name) ?? basename(sourceDir),
+    displayName: asString(manifest.displayName),
+    version: asString(manifest.version),
+    description: asString(manifest.description),
+    author: parseAuthor(manifest.author),
+    homepage: asString(manifest.homepage),
+    repository: parseRepository(manifest.repository),
+    disabled: asBoolean(manifest.disabled),
+    sourceDir,
+    sourceHarness: "antigravity",
+    mcpServers: readAntigravityMcp(join(sourceDir, "mcp_config.json")),
+    hooks: readAntigravityHooks(join(sourceDir, "hooks.json")),
+    rules: readAntigravityRules(join(sourceDir, "rules")),
+    skills: readSkillsDirectory(join(sourceDir, "skills")),
+    agents: readAntigravityAgents(join(sourceDir, "agents")),
+  };
+}
+
+function rewritePlaceholderVariables(
+  input: string,
+  variablesMap: Map<string, McpVariable>,
+): string {
+  // Antigravity plugin mcp_config.json only substitutes ${X} declared in `variables`
+  // (it does not expand ${env:X}, $X, or ${X:-default} automatically).
+  let out = input.replace(/\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name: string) => {
+    if (!variablesMap.has(name)) {
+      variablesMap.set(name, {
+        name,
+        title: toReadableTitle(name),
+        description: `Value for ${name}.`,
+      });
+    }
+    return `\${${name}}`;
+  });
+
+  out = out.replace(
+    /\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}/g,
+    (_match, name: string, def: string) => {
+      if (!variablesMap.has(name)) {
+        variablesMap.set(name, {
+          name,
+          title: toReadableTitle(name),
+          description: `Value for ${name} (default: ${def}).`,
+        });
+      }
+      return `\${${name}}`;
+    },
+  );
+
+  return out;
+}
+
+function isSimpleEnvPassthrough(key: string, value: string): boolean {
+  return value === `\${env:${key}}` || value === `\${${key}}` || value === `$${key}`;
+}
+
+function convertMcpServerForAntigravity(
+  server: CanonicalMcpServer,
+  runtimeRoot: string,
+  warnings: DiagnosticWarning[],
+): Record<string, unknown> {
+  const variablesMap = new Map<string, McpVariable>(
+    (server.variables ?? []).map((v) => [v.name, v]),
+  );
+  const out: Record<string, unknown> = {};
+
+  if (server.command) {
+    out.command = rewritePlaceholderVariables(
+      resolveRootTokens(server.command, runtimeRoot),
+      variablesMap,
+    );
+  }
+  if (server.args) {
+    out.args = server.args.map((arg) =>
+      rewritePlaceholderVariables(resolveRootTokens(arg, runtimeRoot), variablesMap),
+    );
+  }
+  if (server.cwd) {
+    out.cwd = resolveCwdPath(server.cwd, runtimeRoot);
+  }
+  if (server.env) {
+    const envOut: Record<string, string> = {};
+    for (const [key, val] of Object.entries(server.env)) {
+      if (isSimpleEnvPassthrough(key, val)) continue;
+      envOut[key] = rewritePlaceholderVariables(resolveRootTokens(val, runtimeRoot), variablesMap);
+    }
+    if (Object.keys(envOut).length > 0) out.env = envOut;
+  }
+  if (server.url) {
+    out.url = rewritePlaceholderVariables(server.url, variablesMap);
+  }
+  if (server.headers) {
+    const headersOut: Record<string, string> = {};
+    for (const [key, val] of Object.entries(server.headers)) {
+      headersOut[key] = rewritePlaceholderVariables(val, variablesMap);
+    }
+    if (Object.keys(headersOut).length > 0) out.headers = headersOut;
+  }
+  if (server.disabled !== undefined) {
+    out.disabled = server.disabled;
+  }
+  if (variablesMap.size > 0) {
+    out.variables = [...variablesMap.values()];
+    warnings.push({
+      severity: "info",
+      component: `mcp:${server.name}`,
+      message: `Declares Antigravity variables (${[...variablesMap.keys()].join(", ")}); plugin starts disabled until filled in settings.`,
+    });
+  }
+  return out;
+}
+
+function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '\\"')}"`;
+}
+
+function toBase64(value: string): string {
+  return Buffer.from(value, "utf8").toString("base64");
+}
+
+function hasShellMeta(command: string): boolean {
+  return /["'`$&|;<>()]/.test(command);
+}
+
+function formatBridgePrefix(litemcpBin: string | string[] | undefined): string[] {
+  if (Array.isArray(litemcpBin) && litemcpBin.length > 0) {
+    return litemcpBin.map((part) => shellQuote(part));
+  }
+  return [shellQuote(typeof litemcpBin === "string" && litemcpBin ? litemcpBin : "litemcp")];
+}
+
+function buildAntigravityHookCommand(
+  plugin: CanonicalPlugin,
+  hook: CanonicalHookEntry,
+  runtimeRoot: string,
+  litemcpBin: string | string[] | undefined,
+): string {
+  if (plugin.sourceHarness === "antigravity") {
+    return resolveRootTokens(hook.command, runtimeRoot);
+  }
+
+  const mcpNames = plugin.mcpServers.map((s) => s.name);
+  const bridgeFlags = [
+    ...formatBridgePrefix(litemcpBin),
+    "hook",
+    "--from",
+    "antigravity",
+    "--to",
+    plugin.sourceHarness,
+    "--event",
+    hook.event,
+    "--plugin-root",
+    shellQuote(runtimeRoot),
+  ];
+
+  if (mcpNames.length > 0 && (hook.event === "beforeMcp" || hook.event === "afterMcp")) {
+    bridgeFlags.push("--mcp-servers", shellQuote(mcpNames.join(",")));
+  }
+  if (hook.commandMatcher) {
+    // Base64 avoids backslash and regex-metacharacter mangling across cmd /c and sh -c.
+    bridgeFlags.push("--match-command-b64", toBase64(hook.commandMatcher));
+  }
+  if (hook.failClosed) {
+    bridgeFlags.push("--fail-closed");
+  }
+  if (hasShellMeta(hook.command)) {
+    bridgeFlags.push("--cmd-b64", toBase64(hook.command));
+  } else {
+    bridgeFlags.push("--", hook.command);
+  }
+  return bridgeFlags.join(" ");
+}
+
+function buildAntigravityHooksJson(
+  plugin: CanonicalPlugin,
+  runtimeRoot: string,
+  litemcpBin: string | string[] | undefined,
+): Record<string, unknown> {
+  const group: Record<string, unknown> = {};
+  const sessionStart: Array<Record<string, unknown>> = [];
+  const preInvocation: Array<Record<string, unknown>> = [];
+  const stop: Array<Record<string, unknown>> = [];
+  const preToolUseByMatcher = new Map<string, Array<Record<string, unknown>>>();
+  const postToolUseByMatcher = new Map<string, Array<Record<string, unknown>>>();
+
+  for (const hook of plugin.hooks) {
+    const handler = {
+      type: "command",
+      command: buildAntigravityHookCommand(plugin, hook, runtimeRoot, litemcpBin),
+      ...(hook.timeoutSec !== undefined ? { timeout: hook.timeoutSec } : {}),
+    };
+
+    switch (hook.event) {
+      case "sessionStart":
+        sessionStart.push(handler);
+        break;
+      case "beforePrompt":
+        preInvocation.push(handler);
+        break;
+      case "stop":
+        stop.push(handler);
+        break;
+      case "beforeShell": {
+        const matcher = hook.toolMatcher ?? "run_command";
+        const list = preToolUseByMatcher.get(matcher) ?? [];
+        list.push(handler);
+        preToolUseByMatcher.set(matcher, list);
+        break;
+      }
+      case "beforeMcp":
+      case "preToolUse": {
+        const matcher = hook.toolMatcher ?? "*";
+        const list = preToolUseByMatcher.get(matcher) ?? [];
+        list.push(handler);
+        preToolUseByMatcher.set(matcher, list);
+        break;
+      }
+      case "afterShell": {
+        const matcher = hook.toolMatcher ?? "run_command";
+        const list = postToolUseByMatcher.get(matcher) ?? [];
+        list.push(handler);
+        postToolUseByMatcher.set(matcher, list);
+        break;
+      }
+      case "afterFileEdit": {
+        const matcher = hook.toolMatcher ?? EDIT_TOOL_MATCHER;
+        const list = postToolUseByMatcher.get(matcher) ?? [];
+        list.push(handler);
+        postToolUseByMatcher.set(matcher, list);
+        break;
+      }
+      case "afterMcp":
+      case "postToolUse": {
+        const matcher = hook.toolMatcher ?? "*";
+        const list = postToolUseByMatcher.get(matcher) ?? [];
+        list.push(handler);
+        postToolUseByMatcher.set(matcher, list);
+        break;
+      }
+      default: {
+        const exhaustive: never = hook.event;
+        throw new Error(`Unsupported hook event: ${String(exhaustive)}`);
+      }
+    }
+  }
+
+  if (sessionStart.length > 0) group.SessionStart = sessionStart;
+  if (preInvocation.length > 0) group.PreInvocation = preInvocation;
+  if (preToolUseByMatcher.size > 0) {
+    group.PreToolUse = [...preToolUseByMatcher.entries()].map(([matcher, hooks]) => ({
+      matcher,
+      hooks,
+    }));
+  }
+  if (postToolUseByMatcher.size > 0) {
+    group.PostToolUse = [...postToolUseByMatcher.entries()].map(([matcher, hooks]) => ({
+      matcher,
+      hooks,
+    }));
+  }
+  if (stop.length > 0) group.Stop = stop;
+
+  return { [plugin.name]: group };
+}
+
+/** Compile a canonical plugin into an Antigravity plugin directory. */
+export function compileToAntigravity(
+  plugin: CanonicalPlugin,
+  options: CompileOptions,
+): CompileResult {
+  const outDir = resolve(options.outDir);
+  const runtimeMode = options.runtime ?? "reference";
+  const runtimeRoot = runtimeMode === "copy" ? outDir : plugin.sourceDir;
+  const filesWritten: string[] = [];
+  const warnings: DiagnosticWarning[] = [];
+
+  ensureDir(outDir);
+  if (runtimeMode === "copy" && plugin.sourceDir !== outDir) {
+    filesWritten.push(...copyPluginRuntime(plugin.sourceDir, outDir));
+  }
+
+  const manifest: Record<string, unknown> = { name: plugin.name };
+  if (plugin.displayName) manifest.displayName = plugin.displayName;
+  if (plugin.version) manifest.version = plugin.version;
+  if (plugin.description) manifest.description = plugin.description;
+  if (plugin.author) manifest.author = plugin.author;
+  if (plugin.homepage) manifest.homepage = plugin.homepage;
+  if (plugin.repository) manifest.repository = plugin.repository;
+  if (plugin.disabled !== undefined) manifest.disabled = plugin.disabled;
+  const manifestPath = join(outDir, "plugin.json");
+  writeJsonFile(manifestPath, manifest);
+  filesWritten.push(manifestPath);
+
+  if (plugin.mcpServers.length > 0) {
+    const mcpServers: Record<string, Record<string, unknown>> = {};
+    for (const server of plugin.mcpServers) {
+      mcpServers[server.name] = convertMcpServerForAntigravity(server, runtimeRoot, warnings);
+    }
+    const mcpPath = join(outDir, "mcp_config.json");
+    writeJsonFile(mcpPath, { mcpServers });
+    filesWritten.push(mcpPath);
+  }
+
+  if (plugin.hooks.length > 0) {
+    const hooksPath = join(outDir, "hooks.json");
+    writeJsonFile(hooksPath, buildAntigravityHooksJson(plugin, runtimeRoot, options.litemcpBin));
+    filesWritten.push(hooksPath);
+  }
+
+  for (const rule of plugin.rules) {
+    const rulePath = join(outDir, "rules", `${rule.name}.md`);
+    const globs =
+      rule.trigger === "glob" && rule.globs && rule.globs.length > 0
+        ? normalizeAntigravityGlobs(rule.globs)
+        : undefined;
+    const text = serializeFrontmatter(
+      {
+        trigger: rule.trigger,
+        description: rule.trigger === "model_decision" ? rule.description : undefined,
+        globs,
+      },
+      rule.content,
+    );
+    if (Buffer.byteLength(text, "utf8") > RULE_BYTES_CAP) {
+      warnings.push({
+        severity: "warn",
+        component: `rule:${rule.name}`,
+        message: `Rule exceeds Antigravity's ${RULE_BYTES_CAP}-byte per-file cap and will be truncated at runtime.`,
+      });
+    }
+    writeTextFile(rulePath, text);
+    filesWritten.push(rulePath);
+  }
+
+  filesWritten.push(...writeSkillsDirectory(plugin.skills, outDir));
+
+  for (const agent of plugin.agents) {
+    const agentPath = join(outDir, "agents", `${agent.name}.md`);
+    const tools = mapToolsToAntigravity(agent.tools, agent.readonly, warnings, agent.name);
+    writeTextFile(
+      agentPath,
+      serializeFrontmatter(
+        {
+          name: agent.name,
+          description: agent.description,
+          subagent: true,
+          mainAgent: false,
+          tools,
+        },
+        agent.prompt,
+      ),
+    );
+    filesWritten.push(agentPath);
+  }
+
+  return {
+    pluginName: plugin.name,
+    target: "antigravity",
+    outDir,
+    filesWritten,
+    warnings,
+  };
+}

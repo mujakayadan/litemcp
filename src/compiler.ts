@@ -1,0 +1,156 @@
+import { existsSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import {
+  compileToAntigravity,
+  isAntigravityPluginDir,
+  readAntigravityPlugin,
+} from "./adapters/antigravity.ts";
+import { compileToClaudeCode } from "./adapters/claude.ts";
+import { compileToCodex } from "./adapters/codex.ts";
+import {
+  compileToCursor,
+  discoverCursorMarketplacePlugins,
+  isCursorPluginDir,
+  readCursorPlugin,
+} from "./adapters/cursor.ts";
+import { writeJsonFile } from "./adapters/shared.ts";
+import type { CanonicalPlugin, CompileOptions, CompileResult, HarnessId } from "./types.ts";
+
+export interface PluginInspection {
+  name: string;
+  sourceHarness: HarnessId;
+  sourceDir: string;
+  mcpServers: string[];
+  hookEvents: string[];
+  rules: string[];
+  skills: string[];
+  agents: string[];
+}
+
+export interface SuiteCompileResult {
+  target: HarnessId;
+  outDir: string;
+  results: CompileResult[];
+}
+
+/** Detect source harness format of a plugin directory. */
+export function detectPluginHarness(pluginDir: string): HarnessId {
+  const dir = resolve(pluginDir);
+  if (isCursorPluginDir(dir)) return "cursor";
+  if (isAntigravityPluginDir(dir)) return "antigravity";
+  if (existsSync(join(dir, ".claude-plugin", "plugin.json"))) return "claude-code";
+  throw new Error(`Could not recognize plugin format in ${dir}`);
+}
+
+/** Read a single plugin directory into the canonical plugin representation. */
+export function readPlugin(pluginDir: string, sourceHarness?: HarnessId): CanonicalPlugin {
+  const dir = resolve(pluginDir);
+  const harness = sourceHarness ?? detectPluginHarness(dir);
+  switch (harness) {
+    case "cursor":
+      return readCursorPlugin(dir);
+    case "antigravity":
+      return readAntigravityPlugin(dir);
+    case "claude-code":
+    case "codex":
+      return readCursorPlugin(dir);
+    default: {
+      const exhaustive: never = harness;
+      throw new Error(`Unsupported source harness: ${String(exhaustive)}`);
+    }
+  }
+}
+
+/** Discover plugin directories from a single plugin, marketplace root, or `plugins/` parent directory. */
+export function discoverPlugins(sourcePath: string): string[] {
+  const dir = resolve(sourcePath);
+  if (!existsSync(dir)) {
+    throw new Error(`Source path does not exist: ${dir}`);
+  }
+
+  if (isCursorPluginDir(dir) || isAntigravityPluginDir(dir)) {
+    return [dir];
+  }
+
+  const marketplacePlugins = discoverCursorMarketplacePlugins(dir);
+  if (marketplacePlugins.length > 0) {
+    return marketplacePlugins;
+  }
+
+  const children = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(dir, entry.name))
+    .filter((child) => isCursorPluginDir(child) || isAntigravityPluginDir(child));
+  return children;
+}
+
+/** Summarize the components of a canonical plugin without modifying disk. */
+export function inspectPlugin(plugin: CanonicalPlugin): PluginInspection {
+  return {
+    name: plugin.name,
+    sourceHarness: plugin.sourceHarness,
+    sourceDir: plugin.sourceDir,
+    mcpServers: plugin.mcpServers.map((s) => s.name),
+    hookEvents: [...new Set(plugin.hooks.map((h) => h.event))],
+    rules: plugin.rules.map((r) => `${r.name} (${r.trigger})`),
+    skills: plugin.skills.map((s) => s.name),
+    agents: plugin.agents.map((a) => a.name),
+  };
+}
+
+/** Compile a single canonical plugin to the target harness format. */
+export function compilePlugin(plugin: CanonicalPlugin, options: CompileOptions): CompileResult {
+  switch (options.target) {
+    case "antigravity":
+      return compileToAntigravity(plugin, options);
+    case "cursor":
+      return compileToCursor(plugin, options);
+    case "claude-code":
+      return compileToClaudeCode(plugin, options);
+    case "codex":
+      return compileToCodex(plugin, options);
+    default: {
+      const exhaustive: never = options.target;
+      throw new Error(`Unsupported target harness: ${String(exhaustive)}`);
+    }
+  }
+}
+
+/** Compile a single plugin or an entire plugin suite/marketplace into `<outDir>/<pluginName>/`. */
+export function compileSuite(
+  sourcePath: string,
+  options: CompileOptions & { writeRegistry?: boolean | undefined },
+): SuiteCompileResult {
+  const pluginDirs = discoverPlugins(sourcePath);
+  if (pluginDirs.length === 0) {
+    throw new Error(`No plugins found in ${resolve(sourcePath)}`);
+  }
+
+  const outDir = resolve(options.outDir);
+  const results: CompileResult[] = [];
+  for (const pluginDir of pluginDirs) {
+    const plugin = readPlugin(pluginDir);
+    const pluginOutDir =
+      pluginDirs.length === 1 && isSinglePluginInput(sourcePath)
+        ? outDir
+        : join(outDir, plugin.name);
+    results.push(compilePlugin(plugin, { ...options, outDir: pluginOutDir }));
+  }
+
+  if (options.target === "antigravity" && options.writeRegistry) {
+    writeJsonFile(join(outDir, "plugins.json"), {
+      entries: [{ path: "." }],
+    });
+  }
+
+  return {
+    target: options.target,
+    outDir,
+    results,
+  };
+}
+
+function isSinglePluginInput(sourcePath: string): boolean {
+  const dir = resolve(sourcePath);
+  return isCursorPluginDir(dir) || isAntigravityPluginDir(dir);
+}

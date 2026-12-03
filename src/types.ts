@@ -1,0 +1,165 @@
+export type HarnessId = "cursor" | "antigravity" | "claude-code" | "codex";
+
+export type CanonicalHookEvent =
+  | "sessionStart"
+  | "beforePrompt"
+  | "beforeShell"
+  | "beforeMcp"
+  | "afterShell"
+  | "afterMcp"
+  | "afterFileEdit"
+  | "preToolUse"
+  | "postToolUse"
+  | "stop";
+
+export type HookDecision = "allow" | "ask" | "deny" | "force_ask";
+
+export interface AuthorInfo {
+  name: string;
+  url?: string | undefined;
+}
+
+export interface RepositoryInfo {
+  type?: string | undefined;
+  url: string;
+}
+
+export interface McpVariable {
+  name: string;
+  title: string;
+  description?: string | undefined;
+}
+
+export interface CanonicalMcpServer {
+  name: string;
+  command?: string | undefined;
+  args?: string[] | undefined;
+  env?: Record<string, string> | undefined;
+  cwd?: string | undefined;
+  url?: string | undefined;
+  headers?: Record<string, string> | undefined;
+  disabled?: boolean | undefined;
+  variables?: McpVariable[] | undefined;
+}
+
+export interface CanonicalHookEntry {
+  event: CanonicalHookEvent;
+  command: string;
+  /** Regex matched against shell command text (Cursor) or tool arguments, when supported or bridged. */
+  commandMatcher?: string | undefined;
+  /** Regex matched against the target harness tool name (Antigravity / Claude Code). */
+  toolMatcher?: string | undefined;
+  timeoutSec?: number | undefined;
+  failClosed?: boolean | undefined;
+  loopLimit?: number | undefined;
+  /** Optional raw inline script identifier when original command used inline `node -e`. */
+  name?: string | undefined;
+}
+
+export type RuleTrigger = "always_on" | "glob" | "model_decision" | "manual";
+
+export interface CanonicalRule {
+  name: string;
+  description?: string | undefined;
+  trigger: RuleTrigger;
+  globs?: string[] | undefined;
+  content: string;
+  sourcePath?: string | undefined;
+}
+
+export interface CanonicalSkill {
+  name: string;
+  description: string;
+  content: string;
+  dirPath: string;
+  extraDirs: string[];
+}
+
+export interface CanonicalAgent {
+  name: string;
+  description: string;
+  prompt: string;
+  readonly?: boolean | undefined;
+  tools?: string[] | undefined;
+  model?: string | undefined;
+  sourcePath?: string | undefined;
+}
+
+export interface CanonicalPlugin {
+  name: string;
+  displayName?: string | undefined;
+  version?: string | undefined;
+  description?: string | undefined;
+  author?: AuthorInfo | undefined;
+  license?: string | undefined;
+  keywords?: string[] | undefined;
+  homepage?: string | undefined;
+  repository?: RepositoryInfo | undefined;
+  disabled?: boolean | undefined;
+  sourceDir: string;
+  sourceHarness: HarnessId;
+  mcpServers: CanonicalMcpServer[];
+  hooks: CanonicalHookEntry[];
+  rules: CanonicalRule[];
+  skills: CanonicalSkill[];
+  agents: CanonicalAgent[];
+}
+
+export interface CanonicalHookInput {
+  harness: HarnessId;
+  event: CanonicalHookEvent;
+  conversationId?: string | undefined;
+  cwd?: string | undefined;
+  workspaceRoots?: string[] | undefined;
+  prompt?: string | undefined;
+  command?: string | undefined;
+  mcpServer?: string | undefined;
+  mcpTool?: string | undefined;
+  toolName?: string | undefined;
+  toolInput?: unknown;
+  filePath?: string | undefined;
+  edits?: Array<{ oldString?: string | undefined; newString?: string | undefined }> | undefined;
+  output?: string | undefined;
+  resultJson?: string | undefined;
+  error?: string | undefined;
+  status?: string | undefined;
+  loopCount?: number | undefined;
+  continuationActive?: boolean | undefined;
+  terminationReason?: string | undefined;
+  raw: Record<string, unknown>;
+}
+
+export interface CanonicalHookResult {
+  decision?: HookDecision | undefined;
+  continue?: boolean | undefined;
+  reason?: string | undefined;
+  userMessage?: string | undefined;
+  agentMessage?: string | undefined;
+  followupMessage?: string | undefined;
+  additionalContext?: string | undefined;
+  overwrite?: Record<string, unknown> | undefined;
+}
+
+export interface DiagnosticWarning {
+  severity: "info" | "warn" | "error";
+  component: string;
+  message: string;
+}
+
+export interface CompileOptions {
+  target: HarnessId;
+  outDir: string;
+  runtime?: "copy" | "reference" | undefined;
+  /** Command (or command + base args) used in generated hook wrappers; defaults to `litemcp`. */
+  litemcpBin?: string | string[] | undefined;
+  /** Optional environment variable map used to resolve `${env:VAR}` or `${VAR}` placeholders. */
+  env?: Record<string, string | undefined> | undefined;
+}
+
+export interface CompileResult {
+  pluginName: string;
+  target: HarnessId;
+  outDir: string;
+  filesWritten: string[];
+  warnings: DiagnosticWarning[];
+}

@@ -1,0 +1,227 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { compilePlugin, readPlugin } from "../compiler.ts";
+import { parseFrontmatter } from "../frontmatter.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function createFixtureCursorPlugin(root: string): void {
+  mkdirSync(join(root, ".cursor-plugin"), { recursive: true });
+  mkdirSync(join(root, "hooks"), { recursive: true });
+  mkdirSync(join(root, "rules"), { recursive: true });
+  mkdirSync(join(root, "skills", "ops-check", "scripts"), { recursive: true });
+  mkdirSync(join(root, "agents"), { recursive: true });
+  mkdirSync(join(root, "lib", "core"), { recursive: true });
+
+  writeFileSync(
+    join(root, ".cursor-plugin", "plugin.json"),
+    JSON.stringify({
+      name: "demo-plugin",
+      displayName: "Demo Plugin",
+      version: "1.0.0",
+      description: "Example plugin for adapter tests.",
+      author: { name: "Example Author" },
+    }),
+  );
+
+  writeFileSync(
+    join(root, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "demo-read": {
+          url: "http://127.0.0.1:47821/mcp/demo",
+          headers: { Authorization: "Bearer ${env:DEMO_MCP_TOKEN}" },
+        },
+        "demo-write": {
+          command: "node",
+          args: ["${CURSOR_PLUGIN_ROOT}/lib/core/run-mcp.ts", "--tier", "write"],
+          env: {
+            DEMO_PASSTHROUGH: "${env:DEMO_PASSTHROUGH}",
+            DEMO_MODE: "strict",
+          },
+        },
+      },
+    }),
+  );
+
+  writeFileSync(
+    join(root, "hooks", "hooks.json"),
+    JSON.stringify({
+      version: 1,
+      hooks: {
+        beforeMCPExecution: [
+          {
+            command: "node ./lib/core/run-guard.ts beforeMCPExecution",
+            timeout: 10,
+            failClosed: true,
+          },
+        ],
+        beforeShellExecution: [
+          {
+            command: "node ./lib/core/run-guard.ts beforeShellExecution",
+            matcher: "\\bdemo\\s",
+            timeout: 10,
+            failClosed: true,
+          },
+        ],
+        stop: [{ command: "node ./hooks/review.ts", timeout: 10, loop_limit: 5 }],
+      },
+    }),
+  );
+
+  writeFileSync(
+    join(root, "rules", "style.mdc"),
+    `---
+description: Enforce clean TypeScript files
+globs:
+  - src/**/*.{ts,tsx}
+---
+
+# Clean TS
+Keep functions small.
+`,
+  );
+
+  writeFileSync(
+    join(root, "rules", "always.mdc"),
+    `---
+description: Always active rule
+alwaysApply: true
+---
+
+# Always Active
+No dead code.
+`,
+  );
+
+  writeFileSync(
+    join(root, "skills", "ops-check", "SKILL.md"),
+    `---
+name: ops-check
+description: Verify operations before shipping.
+---
+
+# Ops Check
+Run checks.
+`,
+  );
+  writeFileSync(join(root, "skills", "ops-check", "scripts", "check.sh"), "#!/bin/sh\necho ok\n");
+
+  writeFileSync(
+    join(root, "agents", "reviewer.md"),
+    `---
+name: reviewer
+description: Read-only code reviewer
+model: inherit
+readonly: true
+---
+
+Review code carefully.
+`,
+  );
+
+  writeFileSync(join(root, "lib", "core", "run-mcp.ts"), "// runtime stub\n");
+}
+
+describe("plugin adapters", () => {
+  it("reads a Cursor plugin and compiles it into Antigravity format", () => {
+    const src = makeTempDir("litemcp-cursor-src-");
+    const out = makeTempDir("litemcp-agy-out-");
+    createFixtureCursorPlugin(src);
+
+    const canonical = readPlugin(src);
+    expect(canonical.name).toBe("demo-plugin");
+    expect(canonical.mcpServers).toHaveLength(2);
+    expect(canonical.hooks).toHaveLength(3);
+    expect(canonical.rules).toHaveLength(2);
+    expect(canonical.skills).toHaveLength(1);
+    expect(canonical.agents).toHaveLength(1);
+
+    const result = compilePlugin(canonical, {
+      target: "antigravity",
+      outDir: out,
+      runtime: "reference",
+      litemcpBin: "litemcp",
+    });
+
+    expect(result.target).toBe("antigravity");
+    expect(existsSync(join(out, "plugin.json"))).toBe(true);
+    expect(existsSync(join(out, "mcp_config.json"))).toBe(true);
+    expect(existsSync(join(out, "hooks.json"))).toBe(true);
+    expect(existsSync(join(out, "skills", "ops-check", "scripts", "check.sh"))).toBe(true);
+
+    const mcp = JSON.parse(readFileSync(join(out, "mcp_config.json"), "utf8"));
+    expect(mcp.mcpServers["demo-read"]).toEqual({
+      url: "http://127.0.0.1:47821/mcp/demo",
+      headers: { Authorization: "Bearer ${DEMO_MCP_TOKEN}" },
+      variables: [
+        {
+          name: "DEMO_MCP_TOKEN",
+          title: "Demo Mcp Token",
+          description: "Value for DEMO_MCP_TOKEN.",
+        },
+      ],
+    });
+    expect(mcp.mcpServers["demo-write"]).toEqual({
+      command: "node",
+      args: [join(src, "lib/core/run-mcp.ts"), "--tier", "write"],
+      env: { DEMO_MODE: "strict" },
+    });
+
+    const hooks = JSON.parse(readFileSync(join(out, "hooks.json"), "utf8"));
+    expect(hooks["demo-plugin"].PreToolUse).toHaveLength(2);
+    expect(hooks["demo-plugin"].Stop).toHaveLength(1);
+    const shellPreTool = hooks["demo-plugin"].PreToolUse.find(
+      (entry: { matcher: string }) => entry.matcher === "run_command",
+    );
+    expect(shellPreTool.hooks[0].command).toContain("--match-command-b64");
+    expect(shellPreTool.hooks[0].command).toContain("--fail-closed");
+
+    const globRule = parseFrontmatter(readFileSync(join(out, "rules", "style.md"), "utf8"));
+    expect(globRule.data.trigger).toBe("glob");
+    expect(globRule.data.globs).toBe("**/src/**/*.ts, **/src/**/*.tsx");
+
+    const alwaysRule = parseFrontmatter(readFileSync(join(out, "rules", "always.md"), "utf8"));
+    expect(alwaysRule.data.trigger).toBe("always_on");
+
+    const agent = parseFrontmatter(readFileSync(join(out, "agents", "reviewer.md"), "utf8"));
+    expect(agent.data.subagent).toBe(true);
+    expect(agent.data.mainAgent).toBe(false);
+    expect(agent.data.tools).toEqual(["read_file", "search_web"]);
+  });
+
+  it("compiles a Cursor plugin to Claude Code and Codex formats", () => {
+    const src = makeTempDir("litemcp-cursor-src-");
+    const claudeOut = makeTempDir("litemcp-claude-out-");
+    const codexOut = makeTempDir("litemcp-codex-out-");
+    createFixtureCursorPlugin(src);
+
+    const canonical = readPlugin(src);
+
+    compilePlugin(canonical, { target: "claude-code", outDir: claudeOut, runtime: "reference" });
+    expect(existsSync(join(claudeOut, ".claude-plugin", "plugin.json"))).toBe(true);
+    expect(existsSync(join(claudeOut, ".mcp.json"))).toBe(true);
+    expect(existsSync(join(claudeOut, "hooks", "hooks.json"))).toBe(true);
+
+    const codexRes = compilePlugin(canonical, { target: "codex", outDir: codexOut });
+    expect(existsSync(join(codexOut, "AGENTS.md"))).toBe(true);
+    expect(existsSync(join(codexOut, ".codex", "config.toml"))).toBe(true);
+    expect(existsSync(join(codexOut, "skills", "ops-check", "SKILL.md"))).toBe(true);
+    expect(codexRes.warnings.length).toBeGreaterThan(0);
+  });
+});

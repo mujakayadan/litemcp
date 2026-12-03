@@ -1,0 +1,70 @@
+export {
+  compileToAntigravity,
+  isAntigravityPluginDir,
+  readAntigravityPlugin,
+} from "./adapters/antigravity.ts";
+export { compileToClaudeCode } from "./adapters/claude.ts";
+export { compileToCodex } from "./adapters/codex.ts";
+export {
+  compileToCursor,
+  discoverCursorMarketplacePlugins,
+  isCursorPluginDir,
+  readCursorPlugin,
+} from "./adapters/cursor.ts";
+export {
+  compilePlugin,
+  compileSuite,
+  detectPluginHarness,
+  discoverPlugins,
+  inspectPlugin,
+  type PluginInspection,
+  readPlugin,
+  type SuiteCompileResult,
+} from "./compiler.ts";
+export {
+  type FrontmatterValue,
+  type ParsedDocument,
+  parseFrontmatter,
+  serializeFrontmatter,
+} from "./frontmatter.ts";
+export { createLogger, type Logger, type LogLevel } from "./logger.ts";
+export {
+  type BridgeHookOptions,
+  bridgeHook,
+  runHookBridgeCli,
+  runUniversalHook,
+  type UniversalHookHandler,
+  type UniversalHookOptions,
+} from "./runtime/hook.ts";
+export {
+  detectHarness,
+  type NormalizeOptions,
+  normalizeHookInput,
+  toHarnessEventName,
+  toHarnessPayload,
+} from "./runtime/normalize.ts";
+export {
+  type FormattedHookOutput,
+  formatHookOutput,
+  parseHarnessOutput,
+} from "./runtime/serialize.ts";
+export type {
+  AuthorInfo,
+  CanonicalAgent,
+  CanonicalHookEntry,
+  CanonicalHookEvent,
+  CanonicalHookInput,
+  CanonicalHookResult,
+  CanonicalMcpServer,
+  CanonicalPlugin,
+  CanonicalRule,
+  CanonicalSkill,
+  CompileOptions,
+  CompileResult,
+  DiagnosticWarning,
+  HarnessId,
+  HookDecision,
+  McpVariable,
+  RepositoryInfo,
+  RuleTrigger,
+} from "./types.ts";
