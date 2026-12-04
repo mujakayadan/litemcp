@@ -1,0 +1,70 @@
+# litemcp runbook
+
+| | |
+| --- | --- |
+| Service owner | Repository maintainer (`mujakayadan`) |
+| On-call rotation | Maintainer triage via GitHub Issues (`mujakayadan/litemcp`) |
+| Escalation | Open a high-priority issue or revert offending PR on `dev` |
+| Dashboards | GitHub Actions (`ci.yml`), `litemcp doctor --json`, canonical hub `GET /health` |
+
+## Deploy
+
+Changes follow GitOps branching (`mujakayadan/<type>/<name>` -> `dev` via squash merge, then `dev` -> `main` promotion PR for `release-please`). CI (`verify` on `ubuntu-latest` and `windows-latest`) runs `pnpm run check` and `pnpm run build` on every push and pull request.
+
+Local workstation bundle update (example):
+
+```sh
+pnpm run check
+pnpm run build
+node ./src/cli.ts compile ~/code/cursor-ops-plugins --to antigravity --out ~/.gemini/config/plugins --bridge-self --multiplex --stdio-env-proxy
+node ./src/cli.ts doctor --dir ~/.gemini/config/plugins
+```
+
+Verify output shows exit code `0`, `dist/` compiles cleanly, and `litemcp doctor` reports `ok: true` with zero broken dispatch paths or missing token sources.
+
+## Rollback
+
+- **Code regression in `dev`:** Open a revert PR targeting `dev` (`git revert <sha>`) and merge once `verify` passes on both Ubuntu and Windows.
+- **Released npm/package regression:** Trigger a `hotfix` branch from `dev`, cherry-pick the fix, squash-merge to `dev`, promote `dev` -> `main`, and cut the patch release via `release-please`.
+- **Workstation compiled bundle rollback:** Re-run `litemcp compile` from the prior good tag or remove `--multiplex` / `--stdio-env-proxy` flags to regenerate vanilla per-plugin configs without deleting user state in harness `config.json`.
+
+## Configuration and secrets
+
+- `OPS_MCP_TOKEN` or `--token-env <ENV>`: Shared Bearer secret for loopback HTTP MCP calls, read from OS `process.env` at runtime. Never write literal tokens into `mcp_config.json`, `hooks.json`, or logs.
+- `--token-file <path>` (e.g. `~/.ops/serve.token` or `~/.litemcp/serve.token`): Local owner-only (`0600`) token file created when no env var is exported. Rotate by stopping the hub (`POST /shutdown`), deleting or replacing the token file, and restarting `litemcp serve` (or allowing `--autostart` to recreate/reload it).
+- OAuth 2.1 cache (`~/.litemcp/oauth-cache.json` or `$XDG_CONFIG_HOME/litemcp/oauth-cache.json`): Stores PKCE access and refresh tokens with `0600` permissions keyed by upstream resource URL. Rotate or clear by deleting the file and triggering a fresh browser consent flow on the next MCP request.
+
+## Monitoring and alerts
+
+| Alert | Severity | Meaning | First response |
+| --- | --- | --- | --- |
+| `CiVerifyFailed` | High | `pnpm run check` or `pnpm run build` failed on Ubuntu or Windows | Read the failing `verify` job log, reproduce with `pnpm run check`, and push a fix |
+| `DispatcherManifestDrift` | Medium | `litemcp doctor` detects missing hook target scripts or invalid `.litemcp-hooks.json` | Re-run `litemcp compile ... --multiplex` and recheck with `litemcp doctor` |
+| `HttpHubUnreachable` | Medium | `GET /health` on `127.0.0.1` fails or times out and `--autostart` could not recover | Run `litemcp doctor --probe-url http://127.0.0.1:47821/health` and inspect hub stderr logs |
+| `LocalAuthUnauthorized` | Medium | Loopback HTTP hub returns `401 unauthorized` (`none` or `mismatch`) | Confirm `OPS_MCP_TOKEN` or `--token-file` matches the running hub's token; restart hub if rotated |
+| `OAuthFlowStalled` | Low | Browser OAuth 2.1 PKCE callback timed out waiting for user consent | Copy the printed auth URL from stderr into a browser or re-run in an interactive session |
+
+## Incident response
+
+1. **Triage:** Run `litemcp doctor --json` and inspect stderr logs from `litemcp dispatch` or `litemcp serve` (no secret values appear in logs).
+2. **Containment:** Stop any unhealthy canonical hub with `POST http://127.0.0.1:<port>/shutdown` (authorized) or process signal; for hook lockups, set `--concurrency 1` or temporarily remove `_litemcp-dispatcher`.
+3. **Recovery:** Regenerate target bundles with `litemcp compile` and restart the hub; reload the host coding harness window.
+4. **Follow-up:** Add a regression test in `src/**/*.test.ts` covering the root cause before closing the issue.
+
+## Backup and restore
+
+All authored source code, templates, and documentation live in Git (`mujakayadan/litemcp`). Compiled target directories (`dist/`, `<out-dir>/`) are derived artifacts regenerated deterministically by `pnpm run build` and `litemcp compile`. Local OAuth caches (`oauth-cache.json`) are reconstructible by re-authenticating via browser PKCE.
+
+## Disaster recovery
+
+On complete workstation loss or clean machine setup:
+1. Install Node.js `>= 24` and `pnpm`.
+2. Clone `mujakayadan/litemcp`, run `pnpm install --frozen-lockfile && pnpm run check && pnpm run build`.
+3. Compile source plugin suites with `litemcp compile <source> --to <harness> --out <dir> --multiplex --stdio-env-proxy`.
+4. Verify with `litemcp doctor --dir <dir>`. Recovery time objective (`RTO`) is under 15 minutes; recovery point objective (`RPO`) equals the latest Git commit pushed to `origin` (`0` data loss for committed changes).
+
+## Routine operations
+
+- **Weekly dependency and toolchain review:** Inspect `biome`, `typescript`, `vitest`, and `@types/node` updates in pinned `package.json`; apply via reviewed PRs passing `ci.yml`.
+- **Periodic token hygiene:** Audit file permissions (`0600`) on `~/.litemcp/oauth-cache.json` and local token files using `litemcp doctor`.
+- **Architecture drift check:** Run `architecture_check` and `mermaid_preview` before merging changes that add CLI subcommands, runtime transport modes, or adapters.

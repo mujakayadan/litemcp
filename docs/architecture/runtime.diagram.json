@@ -1,0 +1,99 @@
+{
+  "title": "litemcp - Local Workstation Runtime and Delivery Topology",
+  "direction": "LR",
+  "nodes": [
+    {
+      "id": "harnesses",
+      "icon": "onprem.client.Client",
+      "label": "Coding Harnesses (7)"
+    },
+    {
+      "id": "cli",
+      "icon": "programming.language.NodeJS",
+      "label": "CLI and Compiler"
+    },
+    {
+      "id": "dispatch",
+      "icon": "programming.language.NodeJS",
+      "label": "Hook Dispatcher"
+    },
+    {
+      "id": "proxy",
+      "icon": "programming.language.NodeJS",
+      "label": "Stdio-to-HTTP Proxy"
+    },
+    {
+      "id": "hub",
+      "icon": "onprem.compute.Server",
+      "label": "Canonical HTTP Hub"
+    },
+    {
+      "id": "oauth_local",
+      "icon": "onprem.auth.Oauth2Proxy",
+      "label": "PKCE OAuth Broker"
+    },
+    {
+      "id": "bundles",
+      "icon": "generic.storage.Storage",
+      "label": "Compiled Bundles"
+    },
+    {
+      "id": "tokens",
+      "icon": "onprem.security.Vault",
+      "label": "Token and OAuth Cache"
+    },
+    {
+      "id": "remote_mcp",
+      "icon": "onprem.compute.Server",
+      "label": "Remote HTTP MCPs"
+    },
+    {
+      "id": "browser",
+      "icon": "onprem.client.User",
+      "label": "System Browser"
+    },
+    {
+      "id": "github",
+      "icon": "onprem.vcs.Github",
+      "label": "GitHub Repo"
+    },
+    {
+      "id": "ci",
+      "icon": "onprem.ci.GithubActions",
+      "label": "GitHub Actions CI"
+    }
+  ],
+  "clusters": [
+    {
+      "label": "Local Workstation (127.0.0.1)",
+      "clusters": [
+        {
+          "label": "Host Clients",
+          "nodes": ["harnesses"]
+        },
+        {
+          "label": "litemcp Runtime (Node 24+)",
+          "nodes": ["cli", "dispatch", "proxy", "hub", "oauth_local"]
+        },
+        {
+          "label": "Local Storage",
+          "nodes": ["bundles", "tokens"]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    { "from": "cli", "to": "bundles", "label": "Writes manifests" },
+    { "from": "harnesses", "to": "bundles", "label": "Reads plugins" },
+    { "from": "harnesses", "to": "dispatch", "label": "Hook stdin JSON" },
+    { "from": "harnesses", "to": "proxy", "label": "Stdio JSON-RPC" },
+    { "from": "harnesses", "to": "hub", "label": "Direct HTTP" },
+    { "from": "proxy", "to": "hub", "label": "HTTP + Bearer" },
+    { "from": "proxy", "to": "tokens", "label": "Reads tokens" },
+    { "from": "hub", "to": "tokens", "label": "Verifies token" },
+    { "from": "proxy", "to": "oauth_local", "label": "On 401 OAuth", "style": "dashed" },
+    { "from": "oauth_local", "to": "browser", "label": "PKCE login", "style": "dashed" },
+    { "from": "proxy", "to": "remote_mcp", "label": "HTTPS + Bearer" },
+    { "from": "github", "to": "ci", "label": "verify and release" }
+  ]
+}
