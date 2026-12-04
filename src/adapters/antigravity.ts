@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "../frontmatter.ts";
+import type { DispatchManifest, DispatchTarget } from "../runtime/dispatch.ts";
 import type {
-  AuthorInfo,
   CanonicalAgent,
   CanonicalHookEntry,
   CanonicalHookEvent,
@@ -13,15 +13,19 @@ import type {
   CompileResult,
   DiagnosticWarning,
   McpVariable,
-  RepositoryInfo,
   RuleTrigger,
 } from "../types.ts";
 import {
+  asBoolean,
+  asString,
   copyPluginRuntime,
   ensureDir,
   inferFirstLineDescription,
   mapToolsToAntigravity,
   normalizeAntigravityGlobs,
+  parseAuthor,
+  parseMcpServersMap,
+  parseRepository,
   readJsonObject,
   readSkillsDirectory,
   resolveCwdPath,
@@ -36,89 +40,9 @@ const RULE_BYTES_CAP = 24_000;
 const EDIT_TOOL_MATCHER =
   "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file";
 
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function asBoolean(value: unknown): boolean | undefined {
-  return typeof value === "boolean" ? value : undefined;
-}
-
-function asStringArray(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const out = value.filter((item): item is string => typeof item === "string");
-  return out.length > 0 ? out : undefined;
-}
-
-function asStringRecord(value: unknown): Record<string, string> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (typeof v === "string") out[k] = v;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function parseAuthor(value: unknown): AuthorInfo | undefined {
-  if (typeof value === "string" && value.trim()) return { name: value.trim() };
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const rec = value as Record<string, unknown>;
-    const name = asString(rec.name);
-    if (name) return { name, url: asString(rec.url) };
-  }
-  return undefined;
-}
-
-function parseRepository(value: unknown): RepositoryInfo | undefined {
-  if (typeof value === "string" && value.trim()) return { url: value.trim() };
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const rec = value as Record<string, unknown>;
-    const url = asString(rec.url);
-    if (url) return { type: asString(rec.type), url };
-  }
-  return undefined;
-}
-
 /** Detect whether a directory is an Antigravity native plugin. */
 export function isAntigravityPluginDir(dir: string): boolean {
   return existsSync(join(dir, "plugin.json")) && !existsSync(join(dir, ".cursor-plugin"));
-}
-
-function readAntigravityMcp(mcpPath: string): CanonicalMcpServer[] {
-  if (!existsSync(mcpPath)) return [];
-  const doc = readJsonObject(mcpPath);
-  const rawServers = doc.mcpServers;
-  if (!rawServers || typeof rawServers !== "object" || Array.isArray(rawServers)) return [];
-
-  const servers: CanonicalMcpServer[] = [];
-  for (const [name, raw] of Object.entries(rawServers)) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const spec = raw as Record<string, unknown>;
-    const rawVars = Array.isArray(spec.variables) ? spec.variables : undefined;
-    const variables: McpVariable[] | undefined = rawVars
-      ? rawVars
-          .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
-          .map((v) => ({
-            name: asString(v.name) ?? "",
-            title: asString(v.title) ?? "",
-            description: asString(v.description),
-          }))
-          .filter((v) => v.name !== "")
-      : undefined;
-
-    servers.push({
-      name,
-      command: asString(spec.command),
-      args: asStringArray(spec.args),
-      env: asStringRecord(spec.env),
-      cwd: asString(spec.cwd),
-      url: asString(spec.url) ?? asString(spec.serverUrl),
-      headers: asStringRecord(spec.headers),
-      disabled: asBoolean(spec.disabled),
-      variables: variables && variables.length > 0 ? variables : undefined,
-    });
-  }
-  return servers;
 }
 
 function mapAntigravityEvent(
@@ -278,7 +202,7 @@ export function readAntigravityPlugin(pluginDir: string): CanonicalPlugin {
     disabled: asBoolean(manifest.disabled),
     sourceDir,
     sourceHarness: "antigravity",
-    mcpServers: readAntigravityMcp(join(sourceDir, "mcp_config.json")),
+    mcpServers: parseMcpServersMap(join(sourceDir, "mcp_config.json")),
     hooks: readAntigravityHooks(join(sourceDir, "hooks.json")),
     rules: readAntigravityRules(join(sourceDir, "rules")),
     skills: readSkillsDirectory(join(sourceDir, "skills")),
@@ -572,7 +496,7 @@ export function compileToAntigravity(
     filesWritten.push(mcpPath);
   }
 
-  if (plugin.hooks.length > 0) {
+  if (!options.skipHooks && plugin.hooks.length > 0) {
     const hooksPath = join(outDir, "hooks.json");
     writeJsonFile(hooksPath, buildAntigravityHooksJson(plugin, runtimeRoot, options.litemcpBin));
     filesWritten.push(hooksPath);
@@ -631,4 +555,96 @@ export function compileToAntigravity(
     filesWritten,
     warnings,
   };
+}
+
+function splitTargetCommand(command: string): string[] {
+  if (hasShellMeta(command)) return [command];
+  return command.trim().split(/\s+/).filter(Boolean);
+}
+
+/** Collect multiplexed DispatchTargets from a list of compiled canonical plugins. */
+export function buildAntigravityDispatchTargets(
+  plugins: Array<{ plugin: CanonicalPlugin; outDir: string }>,
+  runtimeMode: "copy" | "reference",
+): DispatchTarget[] {
+  const targets: DispatchTarget[] = [];
+  for (const { plugin, outDir } of plugins) {
+    const runtimeRoot = runtimeMode === "copy" ? outDir : plugin.sourceDir;
+    const mcpNames = plugin.mcpServers.map((s) => s.name);
+    for (const hook of plugin.hooks) {
+      targets.push({
+        pluginName: plugin.name,
+        from: "antigravity",
+        to: plugin.sourceHarness,
+        event: hook.event,
+        pluginRoot: runtimeRoot,
+        command: splitTargetCommand(resolveRootTokens(hook.command, runtimeRoot)),
+        ...(hook.commandMatcher ? { commandMatcher: hook.commandMatcher } : {}),
+        ...(mcpNames.length > 0 && (hook.event === "beforeMcp" || hook.event === "afterMcp")
+          ? { mcpServerHints: mcpNames }
+          : {}),
+        ...(hook.failClosed !== undefined ? { failClosed: hook.failClosed } : {}),
+        ...(hook.timeoutSec !== undefined ? { timeoutMs: hook.timeoutSec * 1000 } : {}),
+      });
+    }
+  }
+  return targets;
+}
+
+/** Emit a single-process `_litemcp-dispatcher` plugin and `.litemcp-hooks.json` manifest. */
+export function writeAntigravityDispatcher(
+  outDir: string,
+  targets: DispatchTarget[],
+  litemcpBin: string | string[] | undefined,
+): string[] {
+  const resolvedOut = resolve(outDir);
+  const manifestPath = join(resolvedOut, ".litemcp-hooks.json");
+  const manifest: DispatchManifest = {
+    version: 1,
+    from: "antigravity",
+    targets,
+  };
+  writeJsonFile(manifestPath, manifest);
+
+  const dispatcherDir = join(resolvedOut, "_litemcp-dispatcher");
+  const pluginJsonPath = join(dispatcherDir, "plugin.json");
+  writeJsonFile(pluginJsonPath, {
+    name: "_litemcp-dispatcher",
+    displayName: "litemcp Hook Dispatcher",
+    version: "1.0.0",
+    description: "Single-process multiplexed hook dispatcher generated by litemcp.",
+  });
+
+  const dispatchCmd = [
+    ...formatBridgePrefix(litemcpBin),
+    "dispatch",
+    "--manifest",
+    shellQuote(manifestPath),
+  ].join(" ");
+  const maxTimeoutSec = targets.reduce(
+    (max, t) => Math.max(max, Math.ceil((t.timeoutMs ?? 10_000) / 1000)),
+    10,
+  );
+  const handler = { type: "command", command: dispatchCmd, timeout: maxTimeoutSec };
+
+  const events = new Set(targets.map((t) => t.event));
+  const group: Record<string, unknown> = {};
+  if (events.has("sessionStart")) group.SessionStart = [handler];
+  if (events.has("beforePrompt")) group.PreInvocation = [handler];
+  if (events.has("beforeShell") || events.has("beforeMcp") || events.has("preToolUse")) {
+    group.PreToolUse = [{ matcher: "*", hooks: [handler] }];
+  }
+  if (
+    events.has("afterShell") ||
+    events.has("afterMcp") ||
+    events.has("afterFileEdit") ||
+    events.has("postToolUse")
+  ) {
+    group.PostToolUse = [{ matcher: "*", hooks: [handler] }];
+  }
+  if (events.has("stop")) group.Stop = [handler];
+
+  const hooksJsonPath = join(dispatcherDir, "hooks.json");
+  writeJsonFile(hooksJsonPath, { "_litemcp-dispatcher": group });
+  return [manifestPath, pluginJsonPath, hooksJsonPath];
 }

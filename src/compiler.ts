@@ -1,18 +1,31 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  buildAntigravityDispatchTargets,
   compileToAntigravity,
   isAntigravityPluginDir,
   readAntigravityPlugin,
+  writeAntigravityDispatcher,
 } from "./adapters/antigravity.ts";
-import { compileToClaudeCode } from "./adapters/claude.ts";
-import { compileToCodex } from "./adapters/codex.ts";
+import {
+  compileToClaudeCode,
+  isClaudeCodePluginDir,
+  readClaudeCodePlugin,
+} from "./adapters/claude.ts";
+import { compileToCodex, isCodexPluginDir, readCodexPlugin } from "./adapters/codex.ts";
+import { compileToCopilot, isCopilotPluginDir, readCopilotPlugin } from "./adapters/copilot.ts";
 import {
   compileToCursor,
   discoverCursorMarketplacePlugins,
   isCursorPluginDir,
   readCursorPlugin,
 } from "./adapters/cursor.ts";
+import {
+  compileToGeminiCli,
+  isGeminiCliPluginDir,
+  readGeminiCliPlugin,
+} from "./adapters/gemini.ts";
+import { compileToOpenCode, isOpenCodePluginDir, readOpenCodePlugin } from "./adapters/opencode.ts";
 import { writeJsonFile } from "./adapters/shared.ts";
 import type { CanonicalPlugin, CompileOptions, CompileResult, HarnessId } from "./types.ts";
 
@@ -36,9 +49,14 @@ export interface SuiteCompileResult {
 /** Detect source harness format of a plugin directory. */
 export function detectPluginHarness(pluginDir: string): HarnessId {
   const dir = resolve(pluginDir);
-  if (isCursorPluginDir(dir)) return "cursor";
+  if (existsSync(join(dir, ".cursor-plugin", "plugin.json"))) return "cursor";
+  if (isClaudeCodePluginDir(dir)) return "claude-code";
+  if (isGeminiCliPluginDir(dir)) return "gemini-cli";
   if (isAntigravityPluginDir(dir)) return "antigravity";
-  if (existsSync(join(dir, ".claude-plugin", "plugin.json"))) return "claude-code";
+  if (isOpenCodePluginDir(dir)) return "opencode";
+  if (isCopilotPluginDir(dir)) return "copilot";
+  if (isCodexPluginDir(dir)) return "codex";
+  if (isCursorPluginDir(dir)) return "cursor";
   throw new Error(`Could not recognize plugin format in ${dir}`);
 }
 
@@ -52,8 +70,15 @@ export function readPlugin(pluginDir: string, sourceHarness?: HarnessId): Canoni
     case "antigravity":
       return readAntigravityPlugin(dir);
     case "claude-code":
+      return readClaudeCodePlugin(dir);
     case "codex":
-      return readCursorPlugin(dir);
+      return readCodexPlugin(dir);
+    case "gemini-cli":
+      return readGeminiCliPlugin(dir);
+    case "opencode":
+      return readOpenCodePlugin(dir);
+    case "copilot":
+      return readCopilotPlugin(dir);
     default: {
       const exhaustive: never = harness;
       throw new Error(`Unsupported source harness: ${String(exhaustive)}`);
@@ -80,7 +105,7 @@ export function discoverPlugins(sourcePath: string): string[] {
   const children = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => join(dir, entry.name))
-    .filter((child) => isCursorPluginDir(child) || isAntigravityPluginDir(child));
+    .filter((child) => isSinglePluginInput(child));
   return children;
 }
 
@@ -109,6 +134,12 @@ export function compilePlugin(plugin: CanonicalPlugin, options: CompileOptions):
       return compileToClaudeCode(plugin, options);
     case "codex":
       return compileToCodex(plugin, options);
+    case "gemini-cli":
+      return compileToGeminiCli(plugin, options);
+    case "opencode":
+      return compileToOpenCode(plugin, options);
+    case "copilot":
+      return compileToCopilot(plugin, options);
     default: {
       const exhaustive: never = options.target;
       throw new Error(`Unsupported target harness: ${String(exhaustive)}`);
@@ -119,7 +150,10 @@ export function compilePlugin(plugin: CanonicalPlugin, options: CompileOptions):
 /** Compile a single plugin or an entire plugin suite/marketplace into `<outDir>/<pluginName>/`. */
 export function compileSuite(
   sourcePath: string,
-  options: CompileOptions & { writeRegistry?: boolean | undefined },
+  options: CompileOptions & {
+    writeRegistry?: boolean | undefined;
+    multiplex?: boolean | undefined;
+  },
 ): SuiteCompileResult {
   const pluginDirs = discoverPlugins(sourcePath);
   if (pluginDirs.length === 0) {
@@ -127,6 +161,8 @@ export function compileSuite(
   }
 
   const outDir = resolve(options.outDir);
+  const useMultiplex = options.target === "antigravity" && options.multiplex === true;
+  const compiledPlugins: Array<{ plugin: CanonicalPlugin; outDir: string }> = [];
   const results: CompileResult[] = [];
   for (const pluginDir of pluginDirs) {
     const plugin = readPlugin(pluginDir);
@@ -134,7 +170,31 @@ export function compileSuite(
       pluginDirs.length === 1 && isSinglePluginInput(sourcePath)
         ? outDir
         : join(outDir, plugin.name);
-    results.push(compilePlugin(plugin, { ...options, outDir: pluginOutDir }));
+    compiledPlugins.push({ plugin, outDir: pluginOutDir });
+    results.push(
+      compilePlugin(plugin, {
+        ...options,
+        outDir: pluginOutDir,
+        skipHooks: useMultiplex || options.skipHooks,
+      }),
+    );
+  }
+
+  if (useMultiplex) {
+    const targets = buildAntigravityDispatchTargets(
+      compiledPlugins,
+      options.runtime ?? "reference",
+    );
+    if (targets.length > 0) {
+      const filesWritten = writeAntigravityDispatcher(outDir, targets, options.litemcpBin);
+      results.push({
+        pluginName: "_litemcp-dispatcher",
+        target: "antigravity",
+        outDir: join(outDir, "_litemcp-dispatcher"),
+        filesWritten,
+        warnings: [],
+      });
+    }
   }
 
   if (options.target === "antigravity" && options.writeRegistry) {
@@ -152,5 +212,14 @@ export function compileSuite(
 
 function isSinglePluginInput(sourcePath: string): boolean {
   const dir = resolve(sourcePath);
-  return isCursorPluginDir(dir) || isAntigravityPluginDir(dir);
+  return (
+    existsSync(join(dir, ".cursor-plugin", "plugin.json")) ||
+    isClaudeCodePluginDir(dir) ||
+    isGeminiCliPluginDir(dir) ||
+    isAntigravityPluginDir(dir) ||
+    isOpenCodePluginDir(dir) ||
+    isCopilotPluginDir(dir) ||
+    isCodexPluginDir(dir) ||
+    isCursorPluginDir(dir)
+  );
 }

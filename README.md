@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Node-%3E%3D24-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node >= 24" />
   <img src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Runtime_Deps-0-30A2FF?style=for-the-badge" alt="Zero runtime dependencies" />
-  <img src="https://img.shields.io/badge/Harnesses-4-1A1B27?style=for-the-badge" alt="Four coding harnesses" />
+  <img src="https://img.shields.io/badge/Harnesses-7-1A1B27?style=for-the-badge" alt="Seven coding harnesses" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-FE428E?style=for-the-badge" alt="MIT License" />
   </a>
@@ -16,19 +16,19 @@
 
 ---
 
-LLM providers all have their own request schemas, so LiteLLM sits in front and smooths out the differences. Coding agent harnesses have the exact same problem. Move from Cursor to Antigravity, Claude Code, or Codex and everything shifts under your feet: plugin manifests, MCP variable syntax, rule triggers, and hook stdin/stdout formats.
+LLM providers all have their own request schemas, so LiteLLM sits in front and smooths out the differences. Coding agent harnesses have the exact same problem. Move from Cursor to Antigravity, Claude Code, Codex, Gemini CLI, OpenCode, or Copilot and everything shifts under your feet: plugin manifests, MCP variable syntax, rule triggers, and hook stdin/stdout formats.
 
-`litemcp` gives you one shared model, a compiler across **Cursor**, **Antigravity**, **Claude Code**, and **Codex**, and a **live runtime hook bridge** so your existing hook scripts keep working without a rewrite.
+`litemcp` gives you one shared model, a compiler across **Cursor**, **Antigravity**, **Claude Code**, **Codex**, **Gemini CLI**, **OpenCode**, and **Copilot**, and a **live runtime hook bridge** (plus single-process multiplexer) so your existing hook scripts keep working without a rewrite.
 
 ## Why this exists
 
-| Layer | Cursor | Antigravity | Claude Code | Codex |
-| --- | --- | --- | --- | --- |
-| **Plugin manifest** | `.cursor-plugin/plugin.json` | `plugin.json` (root) | `.claude-plugin/plugin.json` | n/a |
-| **MCP config** | `mcp.json` (`${env:X}`, `${CURSOR_PLUGIN_ROOT}`) | `mcp_config.json` (`${X}` + `variables`, absolute paths) | `.mcp.json` (`type: "http"`, `${X}`) | `.codex/config.toml` |
-| **Lifecycle hooks** | `hooks/hooks.json` (`beforeShellExecution`, `permission`) | `hooks.json` (root, `PreToolUse`, `decision` / `injectSteps`) | `hooks/hooks.json` (`PreToolUse`, `hookSpecificOutput`) | n/a |
-| **Rules** | `rules/*.mdc` (`alwaysApply`, `globs`) | `rules/*.md` (`trigger`, 24 KB cap) | `rules/*.md` (`paths`) | `AGENTS.md` |
-| **Skills & agents** | `skills/*/SKILL.md`, `agents/*.md` | `skills/*/SKILL.md`, `agents/*.md` (`tools: [...]`) | `skills/*/SKILL.md`, `agents/*.md` | `skills/*/SKILL.md` |
+| Layer | Cursor | Antigravity | Claude Code | Gemini CLI | OpenCode | Copilot | Codex |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Manifest / config** | `.cursor-plugin/plugin.json` | `plugin.json` | `.claude-plugin/plugin.json` | `gemini-extension.json` | `opencode.json` | `.vscode/mcp.json` | `.codex/config.toml` |
+| **MCP servers** | `mcp.json` (`${env:X}`) | `mcp_config.json` (`${X}` + `variables`) | `.mcp.json` (`type: "http"`) | `httpUrl` in manifest | `mcp` (`local` / `remote`, `{env:X}`) | `servers` (`stdio` / `http`) | `[mcp_servers.*]` TOML |
+| **Hooks** | `hooks/hooks.json` (`beforeShellExecution`) | `hooks.json` (`PreToolUse`, `decision`) | `hooks/hooks.json` (`PreToolUse`) | `hooks/hooks.json` (`BeforeTool`) | n/a | n/a | n/a |
+| **Rules** | `rules/*.mdc` | `rules/*.md` (`trigger`) | `rules/*.md` (`paths`) + `CLAUDE.md` | `GEMINI.md` | `AGENTS.md` | `.github/copilot-instructions.md` + `*.instructions.md` | `AGENTS.md` |
+| **Skills & agents** | `skills/`, `agents/` | `skills/`, `agents/` | `skills/`, `commands/`, `agents/` | `skills/`, `commands/*.toml` | `.opencode/skills/`, `.opencode/agents/` | `.github/skills/` | `skills/`, `prompts/` |
 
 ## How it works
 
@@ -137,13 +137,15 @@ const suite = compileSuite("/path/to/marketplace", {
 
 - `litemcp inspect <source-dir> [--json]`: summarize plugins, MCP servers, hook events, rules, skills, and agents.
 - `litemcp compile <source-dir> --to <harness> --out <out-dir> [options]`: compile a single plugin or marketplace suite.
-  - `--to <cursor|antigravity|claude-code|codex>`: target harness format.
+  - `--to <cursor|antigravity|claude-code|codex|gemini-cli|opencode|copilot>`: target harness format.
   - `--out <dir>`: output directory (single plugin writes to `<dir>`; suites write `<dir>/<plugin-name>/`).
   - `--runtime <reference|copy>`: `reference` (default) resolves scripts against the source plugin directory; `copy` copies plugin runtime files into `--out`.
   - `--bridge-self`: embed the current `node <cli.ts>` path into generated hook commands so bridged hooks run without a global `litemcp` binary on `PATH`.
   - `--bridge-cmd <cmd>`: custom bridge binary or command name (defaults to `litemcp`).
+  - `--multiplex`: when targeting `antigravity`, emit a single-process `_litemcp-dispatcher` plugin and `.litemcp-hooks.json` manifest instead of per-plugin `hooks.json` files.
   - `--registry`: when targeting `antigravity`, emit `plugins.json` in `--out`.
   - `--json`: machine-readable JSON output on stdout.
+- `litemcp dispatch --manifest <path> [--event <event>] [--concurrency <n>]`: execute all matching hook targets from a multiplexed `.litemcp-hooks.json` manifest in one process.
 - `litemcp hook --from <harness> --to <harness> [options] (-- <command...> | --cmd-b64 <b64>)`: runtime stdin/stdout bridge.
   - `--event <event>`: expected canonical hook event (`sessionStart`, `beforePrompt`, `beforeShell`, `beforeMcp`, `afterShell`, `afterMcp`, `afterFileEdit`, `preToolUse`, `postToolUse`, `stop`).
   - `--plugin-root <dir>`: sets `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, and `CLAUDE_PLUGIN_ROOT` in the child environment.
@@ -161,6 +163,7 @@ pnpm run format
 pnpm run lint
 pnpm run typecheck
 pnpm test
+pnpm run build
 pnpm run check
 ```
 

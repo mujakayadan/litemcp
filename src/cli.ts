@@ -1,13 +1,21 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
-import { compileSuite, discoverPlugins, inspectPlugin, readPlugin } from "./compiler.ts";
 import { createLogger } from "./logger.ts";
+import { runHookDispatchCli } from "./runtime/dispatch.ts";
 import { runHookBridgeCli } from "./runtime/hook.ts";
 import type { CanonicalHookEvent, HarnessId } from "./types.ts";
 
 const log = createLogger("litemcp:cli");
 
-const VALID_HARNESSES = new Set<HarnessId>(["cursor", "antigravity", "claude-code", "codex"]);
+const VALID_HARNESSES = new Set<HarnessId>([
+  "cursor",
+  "antigravity",
+  "claude-code",
+  "codex",
+  "gemini-cli",
+  "opencode",
+  "copilot",
+]);
 const VALID_EVENTS = new Set<CanonicalHookEvent>([
   "sessionStart",
   "beforePrompt",
@@ -24,7 +32,7 @@ const VALID_EVENTS = new Set<CanonicalHookEvent>([
 function parseHarness(value: string | undefined, flag: string): HarnessId {
   if (!value || !VALID_HARNESSES.has(value as HarnessId)) {
     throw new Error(
-      `Invalid ${flag}: "${value ?? ""}". Expected one of: cursor, antigravity, claude-code, codex.`,
+      `Invalid ${flag}: "${value ?? ""}". Expected one of: cursor, antigravity, claude-code, codex, gemini-cli, opencode, copilot.`,
     );
   }
   return value as HarnessId;
@@ -43,8 +51,9 @@ function usage(): string {
 
 Usage:
   litemcp inspect <source-dir> [--json]
-  litemcp compile <source-dir> --to <harness> --out <out-dir> [--runtime reference|copy] [--bridge-self] [--registry] [--json]
+  litemcp compile <source-dir> --to <harness> --out <out-dir> [--runtime reference|copy] [--bridge-self | --bridge-cmd <cmd>] [--multiplex] [--registry] [--json]
   litemcp hook --from <harness> --to <harness> [--event <canonical-event>] [--plugin-root <dir>] [--mcp-servers a,b] [--match-command <regex> | --match-command-b64 <b64>] [--fail-closed] (-- <command...> | --cmd-b64 <b64>)
+  litemcp dispatch --manifest <path> [--event <canonical-event>] [--concurrency <n>]
 `;
 }
 
@@ -87,6 +96,7 @@ function stringFlag(flags: Map<string, string | boolean>, key: string): string |
 async function runInspect(args: ParsedArgs): Promise<void> {
   const sourceDir = args.positional[1];
   if (!sourceDir) throw new Error("inspect requires <source-dir>");
+  const { discoverPlugins, inspectPlugin, readPlugin } = await import("./compiler.ts");
   const dirs = discoverPlugins(sourceDir);
   const inspections = dirs.map((dir) => inspectPlugin(readPlugin(dir)));
   if (args.flags.get("json") === true) {
@@ -121,11 +131,13 @@ async function runCompile(args: ParsedArgs): Promise<void> {
         ? bridgeCmd
         : undefined;
 
+  const { compileSuite } = await import("./compiler.ts");
   const suiteResult = compileSuite(sourceDir, {
     target,
     outDir,
     runtime: runtimeRaw,
     litemcpBin,
+    multiplex: args.flags.get("multiplex") === true,
     writeRegistry: args.flags.get("registry") === true,
   });
 
@@ -183,6 +195,15 @@ async function runHookCommand(args: ParsedArgs): Promise<void> {
   });
 }
 
+async function runDispatchCommand(args: ParsedArgs): Promise<void> {
+  const manifestPath = stringFlag(args.flags, "manifest");
+  if (!manifestPath) throw new Error("dispatch requires --manifest <path>");
+  const event = parseEvent(stringFlag(args.flags, "event"));
+  const concRaw = stringFlag(args.flags, "concurrency");
+  const concurrency = concRaw ? Number(concRaw) : undefined;
+  await runHookDispatchCli(manifestPath, { event, concurrency });
+}
+
 async function main(): Promise<void> {
   const args = parseCliArgs(process.argv.slice(2));
   const subcommand = args.positional[0];
@@ -201,6 +222,9 @@ async function main(): Promise<void> {
       return;
     case "hook":
       await runHookCommand(args);
+      return;
+    case "dispatch":
+      await runDispatchCommand(args);
       return;
     default:
       throw new Error(`Unknown subcommand "${subcommand}".\n\n${usage()}`);

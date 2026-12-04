@@ -1,4 +1,11 @@
-export type HarnessId = "cursor" | "antigravity" | "claude-code" | "codex";
+export type HarnessId =
+  | "cursor"
+  | "antigravity"
+  | "claude-code"
+  | "codex"
+  | "gemini-cli"
+  | "opencode"
+  | "copilot";
 
 export type CanonicalHookEvent =
   | "sessionStart"
@@ -154,6 +161,8 @@ export interface CompileOptions {
   litemcpBin?: string | string[] | undefined;
   /** Optional environment variable map used to resolve `${env:VAR}` or `${VAR}` placeholders. */
   env?: Record<string, string | undefined> | undefined;
+  /** Omit per-plugin hooks.json when a suite-level multiplexed dispatcher handles hooks. */
+  skipHooks?: boolean | undefined;
 }
 
 export interface CompileResult {
