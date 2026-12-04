@@ -1,6 +1,6 @@
 {
   "name": "litemcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Compatibility library and compiler for AI coding harnesses: normalize lifecycle hooks, MCP configs, skills, rules, agents, and plugin bundles across Cursor, Antigravity, Claude Code, Codex, Gemini CLI, OpenCode, and Copilot.",
   "license": "MIT",
   "type": "module",
