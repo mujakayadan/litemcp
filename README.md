@@ -142,8 +142,10 @@ const suite = compileSuite("/path/to/marketplace", {
   - `--runtime <reference|copy>`: `reference` (default) resolves scripts against the source plugin directory; `copy` copies plugin runtime files into `--out`.
   - `--bridge-self`: embed the current `node <cli.ts>` path into generated hook commands so bridged hooks run without a global `litemcp` binary on `PATH`.
   - `--bridge-cmd <cmd>`: custom bridge binary or command name (defaults to `litemcp`).
+  - `--multiplex`: when targeting `antigravity`, emit a single-process `_litemcp-dispatcher` plugin and `.litemcp-hooks.json` manifest instead of per-plugin `hooks.json` files.
   - `--registry`: when targeting `antigravity`, emit `plugins.json` in `--out`.
   - `--json`: machine-readable JSON output on stdout.
+- `litemcp dispatch --manifest <path> [--event <event>] [--concurrency <n>]`: execute all matching hook targets from a multiplexed `.litemcp-hooks.json` manifest in one process.
 - `litemcp hook --from <harness> --to <harness> [options] (-- <command...> | --cmd-b64 <b64>)`: runtime stdin/stdout bridge.
   - `--event <event>`: expected canonical hook event (`sessionStart`, `beforePrompt`, `beforeShell`, `beforeMcp`, `afterShell`, `afterMcp`, `afterFileEdit`, `preToolUse`, `postToolUse`, `stop`).
   - `--plugin-root <dir>`: sets `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, and `CLAUDE_PLUGIN_ROOT` in the child environment.

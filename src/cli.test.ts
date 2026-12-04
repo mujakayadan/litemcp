@@ -95,6 +95,42 @@ describe("litemcp CLI", () => {
       reason: "Blocked by cli-demo.",
     });
 
+    writeFileSync(
+      join(out, "dispatch.json"),
+      JSON.stringify({
+        version: 1,
+        from: "antigravity",
+        targets: [
+          {
+            pluginName: "cli-demo",
+            from: "antigravity",
+            to: "cursor",
+            event: "beforeShell",
+            pluginRoot: src,
+            command: [process.execPath, "./hooks/guard.mjs"],
+            failClosed: true,
+          },
+        ],
+      }),
+    );
+
+    const dispatchRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, "dispatch", "--manifest", join(out, "dispatch.json")],
+      {
+        input: JSON.stringify({
+          hookEventName: "PreToolUse",
+          toolCall: { name: "run_command", args: { CommandLine: "rm -rf /tmp/x" } },
+        }),
+        encoding: "utf8",
+      },
+    );
+    expect(dispatchRes.status).toBe(0);
+    expect(JSON.parse(dispatchRes.stdout)).toEqual({
+      decision: "deny",
+      reason: "Blocked by cli-demo.",
+    });
+
     const badCmd = spawnSync(process.execPath, [CLI_PATH, "unknown-cmd"], { encoding: "utf8" });
     expect(badCmd.status).toBe(1);
   });

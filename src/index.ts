@@ -1,7 +1,9 @@
 export {
+  buildAntigravityDispatchTargets,
   compileToAntigravity,
   isAntigravityPluginDir,
   readAntigravityPlugin,
+  writeAntigravityDispatcher,
 } from "./adapters/antigravity.ts";
 export {
   compileToClaudeCode,
@@ -38,8 +40,17 @@ export {
 } from "./frontmatter.ts";
 export { createLogger, type Logger, type LogLevel } from "./logger.ts";
 export {
+  type DispatchManifest,
+  type DispatchOptions,
+  type DispatchTarget,
+  dispatchHooks,
+  mergeHookResults,
+  runHookDispatchCli,
+} from "./runtime/dispatch.ts";
+export {
   type BridgeHookOptions,
   bridgeHook,
+  evaluateBridgeTarget,
   runHookBridgeCli,
   runUniversalHook,
   type UniversalHookHandler,
