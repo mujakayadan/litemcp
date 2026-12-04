@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
-import { compileSuite, discoverPlugins, inspectPlugin, readPlugin } from "./compiler.ts";
 import { createLogger } from "./logger.ts";
 import { runHookBridgeCli } from "./runtime/hook.ts";
 import type { CanonicalHookEvent, HarnessId } from "./types.ts";
@@ -43,7 +42,7 @@ function usage(): string {
 
 Usage:
   litemcp inspect <source-dir> [--json]
-  litemcp compile <source-dir> --to <harness> --out <out-dir> [--runtime reference|copy] [--bridge-self] [--registry] [--json]
+  litemcp compile <source-dir> --to <harness> --out <out-dir> [--runtime reference|copy] [--bridge-self | --bridge-cmd <cmd>] [--registry] [--json]
   litemcp hook --from <harness> --to <harness> [--event <canonical-event>] [--plugin-root <dir>] [--mcp-servers a,b] [--match-command <regex> | --match-command-b64 <b64>] [--fail-closed] (-- <command...> | --cmd-b64 <b64>)
 `;
 }
@@ -87,6 +86,7 @@ function stringFlag(flags: Map<string, string | boolean>, key: string): string |
 async function runInspect(args: ParsedArgs): Promise<void> {
   const sourceDir = args.positional[1];
   if (!sourceDir) throw new Error("inspect requires <source-dir>");
+  const { discoverPlugins, inspectPlugin, readPlugin } = await import("./compiler.ts");
   const dirs = discoverPlugins(sourceDir);
   const inspections = dirs.map((dir) => inspectPlugin(readPlugin(dir)));
   if (args.flags.get("json") === true) {
@@ -121,6 +121,7 @@ async function runCompile(args: ParsedArgs): Promise<void> {
         ? bridgeCmd
         : undefined;
 
+  const { compileSuite } = await import("./compiler.ts");
   const suiteResult = compileSuite(sourceDir, {
     target,
     outDir,

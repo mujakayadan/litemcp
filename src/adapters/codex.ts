@@ -1,12 +1,225 @@
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import type {
   CanonicalMcpServer,
   CanonicalPlugin,
+  CanonicalRule,
   CompileOptions,
   CompileResult,
   DiagnosticWarning,
+  McpVariable,
 } from "../types.ts";
-import { ensureDir, resolveRootTokens, writeSkillsDirectory, writeTextFile } from "./shared.ts";
+import {
+  ensureDir,
+  readCommandMarkdownSkills,
+  readSkillsDirectory,
+  resolveRootTokens,
+  toReadableTitle,
+  writeSkillsDirectory,
+  writeTextFile,
+} from "./shared.ts";
+
+/** Detect whether a directory is a Codex bundle (`.codex/config.toml` or standalone `AGENTS.md` + `skills/`). */
+export function isCodexPluginDir(dir: string): boolean {
+  if (existsSync(join(dir, ".codex", "config.toml"))) return true;
+  const hasOtherManifest =
+    existsSync(join(dir, ".cursor-plugin")) ||
+    existsSync(join(dir, ".claude-plugin")) ||
+    existsSync(join(dir, "plugin.json"));
+  return !hasOtherManifest && existsSync(join(dir, "AGENTS.md"));
+}
+
+function unquoteTomlString(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      return JSON.parse(trimmed) as string;
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parseTomlStringArray(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return [];
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return [];
+  const out: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i] ?? "";
+    if (quote) {
+      current += ch;
+      if (ch === quote && inner[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+    } else if (ch === ",") {
+      if (current.trim()) out.push(unquoteTomlString(current));
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) out.push(unquoteTomlString(current));
+  return out;
+}
+
+function stripTomlComment(line: string): string {
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i] ?? "";
+    if (quote) {
+      if (ch === quote && line[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#") {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+/** Parse `[mcp_servers.<name>]` sections from a Codex `.codex/config.toml` file. */
+export function parseCodexMcpToml(tomlText: string): CanonicalMcpServer[] {
+  const servers = new Map<string, CanonicalMcpServer>();
+  let currentServer: string | undefined;
+  let currentSubtable: "env" | "http_headers" | "env_http_headers" | undefined;
+
+  const ensureServer = (name: string): CanonicalMcpServer => {
+    const existing = servers.get(name);
+    if (existing) return existing;
+    const created: CanonicalMcpServer = { name };
+    servers.set(name, created);
+    return created;
+  };
+
+  for (const rawLine of tomlText.split(/\r?\n/)) {
+    const line = stripTomlComment(rawLine).trim();
+    if (!line) continue;
+
+    const section = line.match(
+      /^\[mcp_servers\.([^\].\s]+)(?:\.(env|http_headers|env_http_headers))?\]$/,
+    );
+    if (section) {
+      currentServer = section[1];
+      currentSubtable = section[2] as "env" | "http_headers" | "env_http_headers" | undefined;
+      if (currentServer) ensureServer(currentServer);
+      continue;
+    }
+    if (line.startsWith("[")) {
+      currentServer = undefined;
+      currentSubtable = undefined;
+      continue;
+    }
+    if (!currentServer) continue;
+
+    const kv = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
+    if (!kv) continue;
+    const key = kv[1] ?? "";
+    const rawVal = kv[2] ?? "";
+    const server = ensureServer(currentServer);
+
+    if (currentSubtable === "env") {
+      server.env ??= {};
+      server.env[key] = unquoteTomlString(rawVal);
+      continue;
+    }
+    if (currentSubtable === "http_headers") {
+      server.headers ??= {};
+      server.headers[key] = unquoteTomlString(rawVal);
+      continue;
+    }
+    if (currentSubtable === "env_http_headers") {
+      const envVar = unquoteTomlString(rawVal);
+      server.headers ??= {};
+      server.headers[key] = `\${env:${envVar}}`;
+      server.variables ??= [];
+      addVariableIfMissing(server.variables, envVar);
+      continue;
+    }
+
+    switch (key) {
+      case "command":
+        server.command = unquoteTomlString(rawVal);
+        break;
+      case "args":
+        server.args = parseTomlStringArray(rawVal);
+        break;
+      case "cwd":
+        server.cwd = unquoteTomlString(rawVal);
+        break;
+      case "url":
+        server.url = unquoteTomlString(rawVal);
+        break;
+      case "bearer_token_env_var": {
+        const envVar = unquoteTomlString(rawVal);
+        server.headers ??= {};
+        server.headers.Authorization = `Bearer \${env:${envVar}}`;
+        server.variables ??= [];
+        addVariableIfMissing(server.variables, envVar);
+        break;
+      }
+      case "enabled":
+        if (rawVal.trim() === "false") server.disabled = true;
+        break;
+      default:
+        break;
+    }
+  }
+
+  return [...servers.values()];
+}
+
+function addVariableIfMissing(vars: McpVariable[], name: string): void {
+  if (!vars.some((v) => v.name === name)) {
+    vars.push({ name, title: toReadableTitle(name), description: `Value for ${name}.` });
+  }
+}
+
+/** Read a Codex bundle directory into the canonical plugin representation. */
+export function readCodexPlugin(pluginDir: string): CanonicalPlugin {
+  const sourceDir = resolve(pluginDir);
+  const tomlPath = join(sourceDir, ".codex", "config.toml");
+  const mcpServers = existsSync(tomlPath) ? parseCodexMcpToml(readFileSync(tomlPath, "utf8")) : [];
+
+  const rules: CanonicalRule[] = [];
+  const agentsMd = join(sourceDir, "AGENTS.md");
+  if (existsSync(agentsMd)) {
+    rules.push({
+      name: "AGENTS",
+      trigger: "always_on",
+      content: readFileSync(agentsMd, "utf8"),
+      sourcePath: agentsMd,
+    });
+  }
+
+  const skills = [
+    ...readSkillsDirectory(join(sourceDir, "skills")),
+    ...readCommandMarkdownSkills(join(sourceDir, "prompts")),
+  ];
+
+  return {
+    name: basename(sourceDir),
+    sourceDir,
+    sourceHarness: "codex",
+    mcpServers,
+    hooks: [],
+    rules,
+    skills,
+    agents: [],
+  };
+}
 
 function tomlString(value: string): string {
   return JSON.stringify(value);
