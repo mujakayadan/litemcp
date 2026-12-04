@@ -9,7 +9,7 @@
 
 ## Deploy
 
-Changes follow GitOps branching (`mujakayadan/<type>/<name>` -> `dev` via squash merge, then `dev` -> `main` promotion PR for `release-please`). CI (`verify` on `ubuntu-latest` and `windows-latest`) runs `pnpm run check` and `pnpm run build` on every push and pull request.
+Changes follow one-way GitOps branching (`mujakayadan/<type>/<name>` -> `dev` via squash merge, then `dev` -> `main` promotion PR; `.github/workflows/release.yml` tags `vX.Y.Z` directly on `main` with no reverse sync PRs). CI (`verify` on `ubuntu-latest` and `windows-latest`) runs `pnpm run check` and `pnpm run build` on every push and pull request.
 
 Local workstation bundle update (example):
 
@@ -25,7 +25,7 @@ Verify output shows exit code `0`, `dist/` compiles cleanly, and `litemcp doctor
 ## Rollback
 
 - **Code regression in `dev`:** Open a revert PR targeting `dev` (`git revert <sha>`) and merge once `verify` passes on both Ubuntu and Windows.
-- **Released npm/package regression:** Trigger a `hotfix` branch from `dev`, cherry-pick the fix, squash-merge to `dev`, promote `dev` -> `main`, and cut the patch release via `release-please`.
+- **Released npm/package regression:** Trigger a `hotfix` branch from `dev`, cherry-pick the fix, squash-merge to `dev`, and promote `dev` -> `main` so `release.yml` cuts the next patch tag directly on `main`.
 - **Workstation compiled bundle rollback:** Re-run `litemcp compile` from the prior good tag or remove `--multiplex` / `--stdio-env-proxy` flags to regenerate vanilla per-plugin configs without deleting user state in harness `config.json`.
 
 ## Configuration and secrets

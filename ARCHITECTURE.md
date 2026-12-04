@@ -177,7 +177,7 @@ flowchart TB
 | Developer CLI (`litemcp`) | Compiles plugin suites and diagnoses bundles | Node.js `>= 24`, zero runtime npm deps | Local dev workstation (Windows, macOS, Linux) |
 | Canonical HTTP Hub (`litemcp serve`) | Shared Streamable HTTP endpoint for local MCP backends | Binds `127.0.0.1:<port>` (default `47821`), Bearer auth | Background daemon on local workstation |
 | Stdio Proxy (`litemcp mcp-proxy`) | Connects any harness cleanly without `variables` prompts | Reads `process.env` or `0600` token file, optional `--autostart` and OAuth PKCE | Launched on demand by host coding harnesses |
-| GitHub Actions (`verify`, `pr-policy`, `release-please`) | Enforces quality gates, branch/title conventions, and releases | Runs `pnpm run check && pnpm run build` on `ubuntu-latest` and `windows-latest` | GitHub CI/CD for `dev` and `main` |
+| GitHub Actions (`verify`, `pr-policy`, `release`) | Enforces quality gates, branch/title conventions, and one-way main release tagging | Runs `pnpm run check && pnpm run build` on `ubuntu-latest` and `windows-latest` | GitHub CI/CD for `dev` and `main` |
 
 ## 7. Runtime flows
 
@@ -339,9 +339,9 @@ erDiagram
 
 ## 14. Environments and delivery
 
-- **Branch model:** GitOps (`dev` for integration, `main` for production releases, feature branches `<github-user>/<type>/<kebab-name>` targeting `dev` via squash-merge).
+- **Branch model:** One-way GitOps (`dev` for integration, `main` for production releases, feature branches `<github-user>/<type>/<kebab-name>` targeting `dev` via squash-merge, promotions flowing `dev` -> `main` via merge commit with zero reverse sync PRs).
 - **CI pipeline (`.github/workflows/ci.yml`):** Matrix build on `ubuntu-latest` and `windows-latest` with Node `24` and pinned `pnpm`, executing `pnpm install --frozen-lockfile`, `pnpm run check` (Biome + `tsc` + Vitest), and `pnpm run build`.
-- **Policy and releases:** `.github/workflows/pr-policy.yml` enforces target branches, branch naming, and Conventional Commit titles; `release-please.yml` manages version bumps, changelog generation, and GitHub Releases on `main`, followed by `sync-main-to-dev.yml`.
+- **Policy and releases:** `.github/workflows/pr-policy.yml` enforces target branches, branch naming, and Conventional Commit titles; `.github/workflows/release.yml` computes semver tags (`vX.Y.Z`) and publishes GitHub Releases directly on `main` when `dev` merges into `main`.
 
 ## 15. Cost
 
