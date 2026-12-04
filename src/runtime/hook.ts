@@ -34,7 +34,7 @@ export interface BridgeHookOptions {
   command: string[];
 }
 
-function readStdin(): Promise<string> {
+export function readStdinText(): Promise<string> {
   return new Promise((resolve, reject) => {
     let data = "";
     process.stdin.setEncoding("utf8");
@@ -46,7 +46,7 @@ function readStdin(): Promise<string> {
   });
 }
 
-function parseJsonObject(raw: string): Record<string, unknown> {
+export function parseJsonObject(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
   if (!trimmed) return {};
   const parsed: unknown = JSON.parse(trimmed);
@@ -142,7 +142,7 @@ export async function runUniversalHook(
   let canonicalEvent: CanonicalHookEvent = "preToolUse";
 
   try {
-    const rawText = await readStdin();
+    const rawText = await readStdinText();
     const rawObj = parseJsonObject(rawText);
     const input = normalizeHookInput(rawObj, {
       harness: options.harness,
@@ -174,11 +174,11 @@ export async function runUniversalHook(
   }
 }
 
-/** Bridge a hook invocation between a host harness (stdin/stdout) and a child hook written for another harness. */
-export async function bridgeHook(
+/** Evaluate a single bridged hook target and return both normalized input and canonical result. */
+export async function evaluateBridgeTarget(
   rawInput: Record<string, unknown>,
   options: BridgeHookOptions,
-): Promise<{ stdoutJson: Record<string, unknown>; exitCode: number }> {
+): Promise<{ input: CanonicalHookInput; result: CanonicalHookResult }> {
   const input = normalizeHookInput(rawInput, {
     harness: options.from,
     event: options.event,
@@ -188,12 +188,12 @@ export async function bridgeHook(
   // Skip spawning child processes when the host event maps to a different canonical category
   // (e.g. Antigravity PreToolUse on read_file when bridging beforeMcp) or when commandMatcher misses.
   if (options.event && input.event !== options.event) {
-    return formatHookOutput(input.harness, input.event, { decision: "allow" }, input);
+    return { input, result: { decision: "allow" } };
   }
   if (options.commandMatcher && input.command !== undefined) {
     const matcherRe = new RegExp(options.commandMatcher);
     if (!matcherRe.test(input.command)) {
-      return formatHookOutput(input.harness, input.event, { decision: "allow" }, input);
+      return { input, result: { decision: "allow" } };
     }
   }
 
@@ -229,29 +229,36 @@ export async function bridgeHook(
 
     const parsedOutput = parseJsonObject(childResult.stdout);
     const canonicalResult = parseHarnessOutput(options.to, parsedOutput, childResult.exitCode);
-    return formatHookOutput(input.harness, input.event, canonicalResult, input);
+    return { input, result: canonicalResult };
   } catch (err) {
     const error = err as Error;
     log.error(error.message, { event: input.event, from: input.harness, to: options.to });
     if (options.failClosed && isBlockingEvent(input.event)) {
-      return formatHookOutput(
-        input.harness,
-        input.event,
-        {
+      return {
+        input,
+        result: {
           decision: "deny",
           continue: false,
           reason: `Hook bridge failed closed: ${error.message}`,
         },
-        input,
-      );
+      };
     }
-    return formatHookOutput(input.harness, input.event, {}, input);
+    return { input, result: {} };
   }
+}
+
+/** Bridge a hook invocation between a host harness (stdin/stdout) and a child hook written for another harness. */
+export async function bridgeHook(
+  rawInput: Record<string, unknown>,
+  options: BridgeHookOptions,
+): Promise<{ stdoutJson: Record<string, unknown>; exitCode: number }> {
+  const { input, result } = await evaluateBridgeTarget(rawInput, options);
+  return formatHookOutput(input.harness, input.event, result, input);
 }
 
 /** CLI helper for `bridgeHook`: reads stdin JSON, executes child hook, writes host stdout JSON. */
 export async function runHookBridgeCli(options: BridgeHookOptions): Promise<void> {
-  const rawText = await readStdin();
+  const rawText = await readStdinText();
   const rawInput = parseJsonObject(rawText);
   const output = await bridgeHook(rawInput, options);
   process.stdout.write(JSON.stringify(output.stdoutJson));

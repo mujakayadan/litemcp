@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
 import { createLogger } from "./logger.ts";
+import { runHookDispatchCli } from "./runtime/dispatch.ts";
 import { runHookBridgeCli } from "./runtime/hook.ts";
 import type { CanonicalHookEvent, HarnessId } from "./types.ts";
 
@@ -42,8 +43,9 @@ function usage(): string {
 
 Usage:
   litemcp inspect <source-dir> [--json]
-  litemcp compile <source-dir> --to <harness> --out <out-dir> [--runtime reference|copy] [--bridge-self | --bridge-cmd <cmd>] [--registry] [--json]
+  litemcp compile <source-dir> --to <harness> --out <out-dir> [--runtime reference|copy] [--bridge-self | --bridge-cmd <cmd>] [--multiplex] [--registry] [--json]
   litemcp hook --from <harness> --to <harness> [--event <canonical-event>] [--plugin-root <dir>] [--mcp-servers a,b] [--match-command <regex> | --match-command-b64 <b64>] [--fail-closed] (-- <command...> | --cmd-b64 <b64>)
+  litemcp dispatch --manifest <path> [--event <canonical-event>] [--concurrency <n>]
 `;
 }
 
@@ -127,6 +129,7 @@ async function runCompile(args: ParsedArgs): Promise<void> {
     outDir,
     runtime: runtimeRaw,
     litemcpBin,
+    multiplex: args.flags.get("multiplex") === true,
     writeRegistry: args.flags.get("registry") === true,
   });
 
@@ -184,6 +187,15 @@ async function runHookCommand(args: ParsedArgs): Promise<void> {
   });
 }
 
+async function runDispatchCommand(args: ParsedArgs): Promise<void> {
+  const manifestPath = stringFlag(args.flags, "manifest");
+  if (!manifestPath) throw new Error("dispatch requires --manifest <path>");
+  const event = parseEvent(stringFlag(args.flags, "event"));
+  const concRaw = stringFlag(args.flags, "concurrency");
+  const concurrency = concRaw ? Number(concRaw) : undefined;
+  await runHookDispatchCli(manifestPath, { event, concurrency });
+}
+
 async function main(): Promise<void> {
   const args = parseCliArgs(process.argv.slice(2));
   const subcommand = args.positional[0];
@@ -202,6 +214,9 @@ async function main(): Promise<void> {
       return;
     case "hook":
       await runHookCommand(args);
+      return;
+    case "dispatch":
+      await runDispatchCommand(args);
       return;
     default:
       throw new Error(`Unknown subcommand "${subcommand}".\n\n${usage()}`);

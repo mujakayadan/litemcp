@@ -1,9 +1,11 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  buildAntigravityDispatchTargets,
   compileToAntigravity,
   isAntigravityPluginDir,
   readAntigravityPlugin,
+  writeAntigravityDispatcher,
 } from "./adapters/antigravity.ts";
 import {
   compileToClaudeCode,
@@ -126,7 +128,10 @@ export function compilePlugin(plugin: CanonicalPlugin, options: CompileOptions):
 /** Compile a single plugin or an entire plugin suite/marketplace into `<outDir>/<pluginName>/`. */
 export function compileSuite(
   sourcePath: string,
-  options: CompileOptions & { writeRegistry?: boolean | undefined },
+  options: CompileOptions & {
+    writeRegistry?: boolean | undefined;
+    multiplex?: boolean | undefined;
+  },
 ): SuiteCompileResult {
   const pluginDirs = discoverPlugins(sourcePath);
   if (pluginDirs.length === 0) {
@@ -134,6 +139,8 @@ export function compileSuite(
   }
 
   const outDir = resolve(options.outDir);
+  const useMultiplex = options.target === "antigravity" && options.multiplex === true;
+  const compiledPlugins: Array<{ plugin: CanonicalPlugin; outDir: string }> = [];
   const results: CompileResult[] = [];
   for (const pluginDir of pluginDirs) {
     const plugin = readPlugin(pluginDir);
@@ -141,7 +148,31 @@ export function compileSuite(
       pluginDirs.length === 1 && isSinglePluginInput(sourcePath)
         ? outDir
         : join(outDir, plugin.name);
-    results.push(compilePlugin(plugin, { ...options, outDir: pluginOutDir }));
+    compiledPlugins.push({ plugin, outDir: pluginOutDir });
+    results.push(
+      compilePlugin(plugin, {
+        ...options,
+        outDir: pluginOutDir,
+        skipHooks: useMultiplex || options.skipHooks,
+      }),
+    );
+  }
+
+  if (useMultiplex) {
+    const targets = buildAntigravityDispatchTargets(
+      compiledPlugins,
+      options.runtime ?? "reference",
+    );
+    if (targets.length > 0) {
+      const filesWritten = writeAntigravityDispatcher(outDir, targets, options.litemcpBin);
+      results.push({
+        pluginName: "_litemcp-dispatcher",
+        target: "antigravity",
+        outDir: join(outDir, "_litemcp-dispatcher"),
+        filesWritten,
+        warnings: [],
+      });
+    }
   }
 
   if (options.target === "antigravity" && options.writeRegistry) {
