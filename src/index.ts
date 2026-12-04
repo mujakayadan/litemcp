@@ -17,11 +17,26 @@ export {
   readCodexPlugin,
 } from "./adapters/codex.ts";
 export {
+  compileToCopilot,
+  isCopilotPluginDir,
+  readCopilotPlugin,
+} from "./adapters/copilot.ts";
+export {
   compileToCursor,
   discoverCursorMarketplacePlugins,
   isCursorPluginDir,
   readCursorPlugin,
 } from "./adapters/cursor.ts";
+export {
+  compileToGeminiCli,
+  isGeminiCliPluginDir,
+  readGeminiCliPlugin,
+} from "./adapters/gemini.ts";
+export {
+  compileToOpenCode,
+  isOpenCodePluginDir,
+  readOpenCodePlugin,
+} from "./adapters/opencode.ts";
 export {
   compilePlugin,
   compileSuite,

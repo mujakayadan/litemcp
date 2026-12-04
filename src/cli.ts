@@ -7,7 +7,15 @@ import type { CanonicalHookEvent, HarnessId } from "./types.ts";
 
 const log = createLogger("litemcp:cli");
 
-const VALID_HARNESSES = new Set<HarnessId>(["cursor", "antigravity", "claude-code", "codex"]);
+const VALID_HARNESSES = new Set<HarnessId>([
+  "cursor",
+  "antigravity",
+  "claude-code",
+  "codex",
+  "gemini-cli",
+  "opencode",
+  "copilot",
+]);
 const VALID_EVENTS = new Set<CanonicalHookEvent>([
   "sessionStart",
   "beforePrompt",
@@ -24,7 +32,7 @@ const VALID_EVENTS = new Set<CanonicalHookEvent>([
 function parseHarness(value: string | undefined, flag: string): HarnessId {
   if (!value || !VALID_HARNESSES.has(value as HarnessId)) {
     throw new Error(
-      `Invalid ${flag}: "${value ?? ""}". Expected one of: cursor, antigravity, claude-code, codex.`,
+      `Invalid ${flag}: "${value ?? ""}". Expected one of: cursor, antigravity, claude-code, codex, gemini-cli, opencode, copilot.`,
     );
   }
   return value as HarnessId;

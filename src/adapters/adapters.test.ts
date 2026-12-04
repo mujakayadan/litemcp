@@ -334,4 +334,59 @@ MODE = "read"
     expect(existsSync(join(cursorRoundTrip, "mcp.json"))).toBe(true);
     expect(existsSync(join(cursorRoundTrip, "rules", "AGENTS.mdc"))).toBe(true);
   });
+
+  it("reads and compiles Gemini CLI, OpenCode, and Copilot bundles", () => {
+    const geminiSrc = makeTempDir("litemcp-gemini-src-");
+    const opencodeOut = makeTempDir("litemcp-opencode-out-");
+    const copilotOut = makeTempDir("litemcp-copilot-out-");
+    const roundTripGemini = makeTempDir("litemcp-gemini-rt-");
+
+    mkdirSync(join(geminiSrc, "commands", "git"), { recursive: true });
+    writeFileSync(
+      join(geminiSrc, "gemini-extension.json"),
+      JSON.stringify({
+        name: "gemini-kit",
+        version: "1.2.0",
+        description: "Gemini tools",
+        contextFileName: "GEMINI.md",
+        mcpServers: {
+          remote_docs: {
+            httpUrl: "https://docs.example.com/mcp",
+            headers: { Authorization: "Bearer ${env:TOKEN}" },
+          },
+          local_bin: { command: "node", args: ["./cli.js"] },
+        },
+      }),
+    );
+    writeFileSync(join(geminiSrc, "GEMINI.md"), "# Context\nFollow standards.\n");
+    writeFileSync(
+      join(geminiSrc, "commands", "git", "commit.toml"),
+      'description = "Write a commit"\nprompt = """Create a commit for {{args}}."""\n',
+    );
+
+    const geminiPlugin = readPlugin(geminiSrc);
+    expect(geminiPlugin.sourceHarness).toBe("gemini-cli");
+    expect(geminiPlugin.mcpServers[0]?.url).toBe("https://docs.example.com/mcp");
+    expect(geminiPlugin.skills[0]?.name).toBe("git-commit");
+    expect(geminiPlugin.skills[0]?.content).toContain("what the user asked for");
+
+    compilePlugin(geminiPlugin, { target: "opencode", outDir: opencodeOut });
+    const opencodeJson = JSON.parse(readFileSync(join(opencodeOut, "opencode.json"), "utf8"));
+    expect(opencodeJson.mcp.remote_docs).toEqual({
+      type: "remote",
+      url: "https://docs.example.com/mcp",
+      headers: { Authorization: "Bearer {env:TOKEN}" },
+    });
+    expect(opencodeJson.mcp.local_bin.type).toBe("local");
+    expect(readPlugin(opencodeOut).sourceHarness).toBe("opencode");
+
+    compilePlugin(geminiPlugin, { target: "copilot", outDir: copilotOut });
+    expect(existsSync(join(copilotOut, ".github", "copilot-instructions.md"))).toBe(true);
+    expect(existsSync(join(copilotOut, ".github", "skills", "git-commit", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(copilotOut, ".vscode", "mcp.json"))).toBe(true);
+    expect(readPlugin(copilotOut).sourceHarness).toBe("copilot");
+
+    compilePlugin(readPlugin(copilotOut), { target: "gemini-cli", outDir: roundTripGemini });
+    expect(existsSync(join(roundTripGemini, "gemini-extension.json"))).toBe(true);
+  });
 });

@@ -59,6 +59,8 @@ export function parseHarnessOutput(
   switch (sourceHarness) {
     case "cursor":
     case "codex":
+    case "opencode":
+    case "copilot":
       return {
         decision: asDecision(raw.permission),
         continue: asBoolean(raw.continue),
@@ -84,7 +86,8 @@ export function parseHarnessOutput(
         overwrite: asRecord(raw.overwrite),
       };
     }
-    case "claude-code": {
+    case "claude-code":
+    case "gemini-cli": {
       const specific = asRecord(raw.hookSpecificOutput);
       return {
         decision: asDecision(specific?.permissionDecision ?? raw.decision),
@@ -285,8 +288,11 @@ export function formatHookOutput(
       return formatAntigravity(event, result, input);
     case "cursor":
     case "codex":
+    case "opencode":
+    case "copilot":
       return formatCursor(result);
     case "claude-code":
+    case "gemini-cli":
       return formatClaude(event, result);
     default: {
       const exhaustive: never = targetHarness;

@@ -13,12 +13,19 @@ import {
   readClaudeCodePlugin,
 } from "./adapters/claude.ts";
 import { compileToCodex, isCodexPluginDir, readCodexPlugin } from "./adapters/codex.ts";
+import { compileToCopilot, isCopilotPluginDir, readCopilotPlugin } from "./adapters/copilot.ts";
 import {
   compileToCursor,
   discoverCursorMarketplacePlugins,
   isCursorPluginDir,
   readCursorPlugin,
 } from "./adapters/cursor.ts";
+import {
+  compileToGeminiCli,
+  isGeminiCliPluginDir,
+  readGeminiCliPlugin,
+} from "./adapters/gemini.ts";
+import { compileToOpenCode, isOpenCodePluginDir, readOpenCodePlugin } from "./adapters/opencode.ts";
 import { writeJsonFile } from "./adapters/shared.ts";
 import type { CanonicalPlugin, CompileOptions, CompileResult, HarnessId } from "./types.ts";
 
@@ -44,7 +51,10 @@ export function detectPluginHarness(pluginDir: string): HarnessId {
   const dir = resolve(pluginDir);
   if (existsSync(join(dir, ".cursor-plugin", "plugin.json"))) return "cursor";
   if (isClaudeCodePluginDir(dir)) return "claude-code";
+  if (isGeminiCliPluginDir(dir)) return "gemini-cli";
   if (isAntigravityPluginDir(dir)) return "antigravity";
+  if (isOpenCodePluginDir(dir)) return "opencode";
+  if (isCopilotPluginDir(dir)) return "copilot";
   if (isCodexPluginDir(dir)) return "codex";
   if (isCursorPluginDir(dir)) return "cursor";
   throw new Error(`Could not recognize plugin format in ${dir}`);
@@ -63,6 +73,12 @@ export function readPlugin(pluginDir: string, sourceHarness?: HarnessId): Canoni
       return readClaudeCodePlugin(dir);
     case "codex":
       return readCodexPlugin(dir);
+    case "gemini-cli":
+      return readGeminiCliPlugin(dir);
+    case "opencode":
+      return readOpenCodePlugin(dir);
+    case "copilot":
+      return readCopilotPlugin(dir);
     default: {
       const exhaustive: never = harness;
       throw new Error(`Unsupported source harness: ${String(exhaustive)}`);
@@ -118,6 +134,12 @@ export function compilePlugin(plugin: CanonicalPlugin, options: CompileOptions):
       return compileToClaudeCode(plugin, options);
     case "codex":
       return compileToCodex(plugin, options);
+    case "gemini-cli":
+      return compileToGeminiCli(plugin, options);
+    case "opencode":
+      return compileToOpenCode(plugin, options);
+    case "copilot":
+      return compileToCopilot(plugin, options);
     default: {
       const exhaustive: never = options.target;
       throw new Error(`Unsupported target harness: ${String(exhaustive)}`);
@@ -193,7 +215,10 @@ function isSinglePluginInput(sourcePath: string): boolean {
   return (
     existsSync(join(dir, ".cursor-plugin", "plugin.json")) ||
     isClaudeCodePluginDir(dir) ||
+    isGeminiCliPluginDir(dir) ||
     isAntigravityPluginDir(dir) ||
+    isOpenCodePluginDir(dir) ||
+    isCopilotPluginDir(dir) ||
     isCodexPluginDir(dir) ||
     isCursorPluginDir(dir)
   );

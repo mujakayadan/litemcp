@@ -1,4 +1,11 @@
-export type HarnessId = "cursor" | "antigravity" | "claude-code" | "codex";
+export type HarnessId =
+  | "cursor"
+  | "antigravity"
+  | "claude-code"
+  | "codex"
+  | "gemini-cli"
+  | "opencode"
+  | "copilot";
 
 export type CanonicalHookEvent =
   | "sessionStart"
