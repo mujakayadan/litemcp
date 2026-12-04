@@ -48,6 +48,13 @@ export {
   type SuiteCompileResult,
 } from "./compiler.ts";
 export {
+  type DoctorCheck,
+  type DoctorOptions,
+  type DoctorReport,
+  type DoctorStatus,
+  runDoctor,
+} from "./doctor.ts";
+export {
   type FrontmatterValue,
   type ParsedDocument,
   parseFrontmatter,
@@ -79,10 +86,53 @@ export {
   toHarnessPayload,
 } from "./runtime/normalize.ts";
 export {
+  authenticateWithBrowserPkce,
+  type CachedOAuthEntry,
+  clearCachedToken,
+  defaultOAuthCachePath,
+  discoverOAuthMetadata,
+  generatePkcePair,
+  getCachedToken,
+  isTokenExpired,
+  normalizeResourceKey,
+  type OAuthClientOptions,
+  type OAuthServerMetadata,
+  parseWwwAuthenticate,
+  readOAuthCache,
+  refreshOAuthToken,
+  resolveOAuthToken,
+  saveCachedToken,
+  type WwwAuthenticateChallenge,
+  writeOAuthCache,
+} from "./runtime/oauth.ts";
+export {
+  ensureDaemonReady,
+  expandHomePath,
+  forwardJsonRpcLine,
+  type HeaderEnvMapping,
+  type McpProxyOptions,
+  readHttpMcpMessages,
+  resolveLocalBearerToken,
+  resolveProxyHeaders,
+  runMcpProxyStdio,
+} from "./runtime/proxy.ts";
+export {
   type FormattedHookOutput,
   formatHookOutput,
   parseHarnessOutput,
 } from "./runtime/serialize.ts";
+export {
+  createServeHub,
+  DEFAULT_SERVE_PORT,
+  defaultServeTokenPath,
+  loadServeBackends,
+  type RpcHandler,
+  resolveOrCreateServeToken,
+  runServeCli,
+  type ServeHubHandle,
+  type ServeHubOptions,
+  type StdioBackendSpec,
+} from "./runtime/serve.ts";
 export type {
   AuthorInfo,
   CanonicalAgent,

@@ -82,15 +82,23 @@ You just need **Node.js >= 24** (it runs `.ts` files directly) and **pnpm**.
 # 1. Inspect a plugin or marketplace suite
 node ./src/cli.ts inspect ~/code/cursor-plugins
 
-# 2. Compile to Antigravity (keeps runtime scripts linked to your source repo)
-node ./src/cli.ts compile ~/code/cursor-plugins --to antigravity --out ~/.gemini/config/plugins --bridge-self
+# 2. Compile to Antigravity (multiplexed hooks + zero-prompt stdio MCP proxy)
+node ./src/cli.ts compile ~/code/cursor-plugins --to antigravity --out ~/.gemini/config/plugins --bridge-self --multiplex --stdio-env-proxy --token-file ~/.ops/serve.token
 
-# 3. Compile a single plugin to Claude Code or Codex
+# 3. Start the canonical loopback HTTP MCP hub (optional standalone daemon)
+node ./src/cli.ts serve --config ~/code/cursor-plugins
+
+# 4. Verify compiled bundles, dispatcher targets, tokens, and /health
+node ./src/cli.ts doctor --dir ~/.gemini/config/plugins
+
+# 5. Compile a single plugin to Claude Code or Codex
 node ./src/cli.ts compile ~/code/cursor-plugins/plugins/my-plugin --to claude-code --out ./dist/claude
 node ./src/cli.ts compile ~/code/cursor-plugins/plugins/my-plugin --to codex --out ./dist/codex
 ```
 
-> **Heads up on Antigravity variables:** Antigravity plugins don't expand OS environment variables in `mcp_config.json` automatically. Any `${env:TOKEN}` in a remote header or URL is compiled to `${TOKEN}` with a `variables` entry, so you just paste the value once on the plugin's Customizations settings page and turn it on.
+> **Skip manual Antigravity token setup with `--stdio-env-proxy`:** By default, Antigravity plugins do not expand OS environment variables in `url`/`headers` and start disabled until you fill in their `variables` form. Pass `--stdio-env-proxy` (and optional `--token-file`) to rewrite env-gated HTTP servers to stdio `litemcp mcp-proxy` calls that read credentials from `process.env` or owner-only token files at runtime, keeping every plugin enabled immediately with zero secrets written to `mcp_config.json`.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md), [TODO.md](TODO.md), and [docs/runbook.md](docs/runbook.md) for system design and operational runbooks.
 
 ## Library API
 
@@ -143,9 +151,19 @@ const suite = compileSuite("/path/to/marketplace", {
   - `--bridge-self`: embed the current `node <cli.ts>` path into generated hook commands so bridged hooks run without a global `litemcp` binary on `PATH`.
   - `--bridge-cmd <cmd>`: custom bridge binary or command name (defaults to `litemcp`).
   - `--multiplex`: when targeting `antigravity`, emit a single-process `_litemcp-dispatcher` plugin and `.litemcp-hooks.json` manifest instead of per-plugin `hooks.json` files.
+  - `--stdio-env-proxy`: when targeting `antigravity`, rewrite remote env-gated HTTP MCP servers to stdio `litemcp mcp-proxy` commands instead of declaring `variables`.
+  - `--token-file <path>`: optional fallback token file passed as `--token-file` when `--stdio-env-proxy` is enabled.
   - `--registry`: when targeting `antigravity`, emit `plugins.json` in `--out`.
   - `--json`: machine-readable JSON output on stdout.
 - `litemcp dispatch --manifest <path> [--event <event>] [--concurrency <n>]`: execute all matching hook targets from a multiplexed `.litemcp-hooks.json` manifest in one process.
+- `litemcp mcp-proxy --url <http-url> [options]`: bridge stdio JSON-RPC to Streamable HTTP with token discovery, detached `--autostart`, and centralized OAuth 2.1 PKCE browser login on upstream `401` challenges.
+  - `--token-env <ENV>`: environment variable holding the Bearer token (checked before `--token-file`).
+  - `--token-file <path>`: repeatable owner-only (`0600`) fallback token file path (`~/` supported).
+  - `--header <Name=Val>` / `--header-env <Name=ENV>`: additional static or env-sourced request headers.
+  - `--autostart <cmd>` / `--autostart-b64 <b64>`: command spawned detached when `/health` refuses connection (`--health-url`, `--startup-timeout-ms`).
+  - `--oauth`, `--oauth-client-id <id>`, `--oauth-scope <scope>`, `--oauth-timeout-ms <ms>`: enable centralized loopback OAuth 2.1 PKCE authentication with `0600` token caching.
+- `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>]`: host a canonical loopback (`127.0.0.1`) Streamable HTTP MCP hub (`/mcp/<server>`, `/health`, `/shutdown`) multiplexing stdio backends from a plugin suite or JSON MCP config.
+- `litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>] [--json]`: verify Node.js version, compiled manifests, dispatcher target scripts, token sources, and HTTP `/health` reachability.
 - `litemcp hook --from <harness> --to <harness> [options] (-- <command...> | --cmd-b64 <b64>)`: runtime stdin/stdout bridge.
   - `--event <event>`: expected canonical hook event (`sessionStart`, `beforePrompt`, `beforeShell`, `beforeMcp`, `afterShell`, `afterMcp`, `afterFileEdit`, `preToolUse`, `postToolUse`, `stop`).
   - `--plugin-root <dir>`: sets `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, and `CLAUDE_PLUGIN_ROOT` in the child environment.

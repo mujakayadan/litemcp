@@ -389,4 +389,64 @@ MODE = "read"
     compilePlugin(readPlugin(copilotOut), { target: "gemini-cli", outDir: roundTripGemini });
     expect(existsSync(join(roundTripGemini, "gemini-extension.json"))).toBe(true);
   });
+
+  it("rewrites env-gated remote MCP servers to mcp-proxy under stdioEnvProxy without declaring variables", () => {
+    const src = makeTempDir("litemcp-proxy-flag-src-");
+    const out = makeTempDir("litemcp-proxy-flag-out-");
+    createFixtureCursorPlugin(src);
+
+    writeFileSync(
+      join(src, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          remote_auth: {
+            url: "http://127.0.0.1:47821/mcp/github",
+            headers: {
+              Authorization: "Bearer ${env:OPS_MCP_TOKEN}",
+              "X-Tenant": "${env:OPS_TENANT}",
+            },
+          },
+          remote_public: {
+            url: "https://public.example.com/mcp",
+          },
+        },
+      }),
+    );
+
+    const result = compilePlugin(readPlugin(src), {
+      target: "antigravity",
+      outDir: out,
+      litemcpBin: ["node", "/opt/litemcp/cli.ts"],
+      stdioEnvProxy: true,
+      proxyTokenFile: "~/.ops/serve.token",
+    });
+
+    expect(result.warnings.some((w) => w.message.includes("Declares Antigravity variables"))).toBe(
+      false,
+    );
+
+    const compiledMcp = JSON.parse(readFileSync(join(out, "mcp_config.json"), "utf8")) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+
+    expect(compiledMcp.mcpServers.remote_auth).toEqual({
+      command: "node",
+      args: [
+        "/opt/litemcp/cli.ts",
+        "mcp-proxy",
+        "--url",
+        "http://127.0.0.1:47821/mcp/github",
+        "--token-env",
+        "OPS_MCP_TOKEN",
+        "--token-file",
+        "~/.ops/serve.token",
+        "--header-env",
+        "X-Tenant=OPS_TENANT",
+      ],
+    });
+    expect(compiledMcp.mcpServers.remote_auth?.variables).toBeUndefined();
+    expect(compiledMcp.mcpServers.remote_public).toEqual({
+      url: "https://public.example.com/mcp",
+    });
+  });
 });
