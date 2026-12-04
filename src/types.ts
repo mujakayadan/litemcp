@@ -163,6 +163,10 @@ export interface CompileOptions {
   env?: Record<string, string | undefined> | undefined;
   /** Omit per-plugin hooks.json when a suite-level multiplexed dispatcher handles hooks. */
   skipHooks?: boolean | undefined;
+  /** Rewrite remote env-gated HTTP MCP servers to stdio `litemcp mcp-proxy` calls (avoids Antigravity `variables`). */
+  stdioEnvProxy?: boolean | undefined;
+  /** Optional fallback token file path passed as `--token-file` when `stdioEnvProxy` is enabled. */
+  proxyTokenFile?: string | undefined;
 }
 
 export interface CompileResult {

@@ -1,9 +1,14 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createLogger } from "./logger.ts";
+import { runDoctor } from "./doctor.ts";
+import { createLogger, type Logger } from "./logger.ts";
 import { runHookDispatchCli } from "./runtime/dispatch.ts";
 import { runHookBridgeCli } from "./runtime/hook.ts";
-import type { CanonicalHookEvent, HarnessId } from "./types.ts";
+import { type HeaderEnvMapping, runMcpProxyStdio } from "./runtime/proxy.ts";
+import { runServeCli } from "./runtime/serve.ts";
+import type { CanonicalHookEvent, CompileResult, DiagnosticWarning, HarnessId } from "./types.ts";
 
 const log = createLogger("litemcp:cli");
 
@@ -47,19 +52,23 @@ function parseEvent(value: string | undefined): CanonicalHookEvent | undefined {
 }
 
 function usage(): string {
-  return `litemcp - Compatibility compiler and hook bridge for AI coding harnesses
+  return `litemcp - Compatibility compiler, hook bridge, and MCP proxy/hub for AI coding harnesses
 
 Usage:
   litemcp inspect <source-dir> [--json]
-  litemcp compile <source-dir> --to <harness> --out <out-dir> [--runtime reference|copy] [--bridge-self | --bridge-cmd <cmd>] [--multiplex] [--registry] [--json]
+  litemcp compile <source-dir> --to <harness> --out <out-dir> [--runtime reference|copy] [--bridge-self | --bridge-cmd <cmd>] [--multiplex] [--stdio-env-proxy] [--token-file <path>] [--registry] [--json]
   litemcp hook --from <harness> --to <harness> [--event <canonical-event>] [--plugin-root <dir>] [--mcp-servers a,b] [--match-command <regex> | --match-command-b64 <b64>] [--fail-closed] (-- <command...> | --cmd-b64 <b64>)
   litemcp dispatch --manifest <path> [--event <canonical-event>] [--concurrency <n>]
+  litemcp mcp-proxy --url <http-url> [--token-env <ENV>] [--token-file <path>]... [--header <Name=Val>]... [--header-env <Name=ENV>]... [--autostart <cmd> | --autostart-b64 <b64>] [--health-url <url>] [--startup-timeout-ms <ms>] [--oauth] [--oauth-client-id <id>] [--oauth-scope <scope>] [--oauth-timeout-ms <ms>]
+  litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>]
+  litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>]... [--json]
 `;
 }
 
 interface ParsedArgs {
   positional: string[];
   flags: Map<string, string | boolean>;
+  multiFlags: Map<string, string[]>;
   passthrough: string[];
 }
 
@@ -69,6 +78,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
   const passthrough = separator === -1 ? [] : argv.slice(separator + 1);
   const positional: string[] = [];
   const flags = new Map<string, string | boolean>();
+  const multiFlags = new Map<string, string[]>();
 
   for (let i = 0; i < mainArgs.length; i += 1) {
     const token = mainArgs[i] ?? "";
@@ -80,17 +90,24 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     const next = mainArgs[i + 1];
     if (next !== undefined && !next.startsWith("--")) {
       flags.set(key, next);
+      const list = multiFlags.get(key) ?? [];
+      list.push(next);
+      multiFlags.set(key, list);
       i += 1;
     } else {
       flags.set(key, true);
     }
   }
-  return { positional, flags, passthrough };
+  return { positional, flags, multiFlags, passthrough };
 }
 
 function stringFlag(flags: Map<string, string | boolean>, key: string): string | undefined {
   const val = flags.get(key);
   return typeof val === "string" ? val : undefined;
+}
+
+function multiFlag(multiFlags: Map<string, string[]>, key: string): string[] {
+  return multiFlags.get(key) ?? [];
 }
 
 async function runInspect(args: ParsedArgs): Promise<void> {
@@ -107,6 +124,76 @@ async function runInspect(args: ParsedArgs): Promise<void> {
     process.stdout.write(
       `${item.name} (${item.sourceHarness}): mcp=${item.mcpServers.length} hooks=${item.hookEvents.length} rules=${item.rules.length} skills=${item.skills.length} agents=${item.agents.length}\n`,
     );
+  }
+}
+
+function logWithSeverity(
+  logger: Logger,
+  severity: DiagnosticWarning["severity"],
+  message: string,
+  meta: Record<string, unknown>,
+): void {
+  switch (severity) {
+    case "info":
+      logger.info(message, meta);
+      return;
+    case "warn":
+      logger.warn(message, meta);
+      return;
+    case "error":
+      logger.error(message, meta);
+      return;
+    default: {
+      const exhaustive: never = severity;
+      throw new Error(`Unsupported diagnostic severity: ${String(exhaustive)}`);
+    }
+  }
+}
+
+/** Log compile diagnostics once per unique suite-wide message and honor severity levels. */
+export function emitCompileDiagnostics(results: CompileResult[], logger: Logger = log): void {
+  const grouped = new Map<
+    string,
+    {
+      severity: DiagnosticWarning["severity"];
+      message: string;
+      entries: Array<{ plugin: string; component: string }>;
+    }
+  >();
+
+  for (const res of results) {
+    for (const warning of res.warnings) {
+      const key = `${warning.severity}\0${warning.message}`;
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.entries.push({ plugin: res.pluginName, component: warning.component });
+      } else {
+        grouped.set(key, {
+          severity: warning.severity,
+          message: warning.message,
+          entries: [{ plugin: res.pluginName, component: warning.component }],
+        });
+      }
+    }
+  }
+
+  for (const group of grouped.values()) {
+    if (group.entries.length === 1) {
+      const single = group.entries[0];
+      if (single) {
+        logWithSeverity(logger, group.severity, group.message, {
+          plugin: single.plugin,
+          component: single.component,
+        });
+      }
+      continue;
+    }
+
+    const plugins = [...new Set(group.entries.map((entry) => entry.plugin))];
+    logWithSeverity(logger, group.severity, group.message, {
+      count: group.entries.length,
+      plugins,
+    });
   }
 }
 
@@ -139,6 +226,8 @@ async function runCompile(args: ParsedArgs): Promise<void> {
     litemcpBin,
     multiplex: args.flags.get("multiplex") === true,
     writeRegistry: args.flags.get("registry") === true,
+    stdioEnvProxy: args.flags.get("stdio-env-proxy") === true,
+    proxyTokenFile: stringFlag(args.flags, "token-file"),
   });
 
   if (args.flags.get("json") === true) {
@@ -150,10 +239,8 @@ async function runCompile(args: ParsedArgs): Promise<void> {
     process.stdout.write(
       `Compiled ${res.pluginName} -> ${res.target} (${res.filesWritten.length} files): ${res.outDir}\n`,
     );
-    for (const warning of res.warnings) {
-      log.warn(warning.message, { plugin: res.pluginName, component: warning.component });
-    }
   }
+  emitCompileDiagnostics(suiteResult.results);
 }
 
 function decodeBase64(value: string): string {
@@ -204,6 +291,90 @@ async function runDispatchCommand(args: ParsedArgs): Promise<void> {
   await runHookDispatchCli(manifestPath, { event, concurrency });
 }
 
+function splitKeyValuePair(pair: string, flagName: string): [string, string] {
+  const idx = pair.indexOf("=");
+  if (idx <= 0) {
+    throw new Error(`Invalid ${flagName} "${pair}". Expected Name=Value.`);
+  }
+  return [pair.slice(0, idx), pair.slice(idx + 1)];
+}
+
+async function runMcpProxyCommand(args: ParsedArgs): Promise<void> {
+  const url = stringFlag(args.flags, "url");
+  if (!url) throw new Error("mcp-proxy requires --url <http-url>");
+
+  const headers: Record<string, string> = {};
+  for (const item of multiFlag(args.multiFlags, "header")) {
+    const [key, value] = splitKeyValuePair(item, "--header");
+    headers[key] = value;
+  }
+
+  const headerEnvs: HeaderEnvMapping[] = [];
+  for (const item of multiFlag(args.multiFlags, "header-env")) {
+    const [name, envVar] = splitKeyValuePair(item, "--header-env");
+    headerEnvs.push({ name, envVar });
+  }
+
+  const autostartB64 = stringFlag(args.flags, "autostart-b64");
+  const autostart = autostartB64 ? decodeBase64(autostartB64) : stringFlag(args.flags, "autostart");
+  const startupRaw = stringFlag(args.flags, "startup-timeout-ms");
+  const oauthTimeoutRaw = stringFlag(args.flags, "oauth-timeout-ms");
+
+  await runMcpProxyStdio({
+    url,
+    headers,
+    headerEnvs,
+    tokenEnv: stringFlag(args.flags, "token-env"),
+    tokenFiles: multiFlag(args.multiFlags, "token-file"),
+    autostart,
+    healthUrl: stringFlag(args.flags, "health-url"),
+    startupTimeoutMs: startupRaw ? Number(startupRaw) : undefined,
+    oauth: args.flags.get("oauth") === true,
+    oauthOptions: {
+      clientId: stringFlag(args.flags, "oauth-client-id"),
+      scope: stringFlag(args.flags, "oauth-scope"),
+      timeoutMs: oauthTimeoutRaw ? Number(oauthTimeoutRaw) : undefined,
+    },
+  });
+}
+
+async function runServeCommand(args: ParsedArgs): Promise<void> {
+  const configPath = stringFlag(args.flags, "config");
+  if (!configPath) throw new Error("serve requires --config <path>");
+  const portRaw = stringFlag(args.flags, "port");
+  await runServeCli({
+    configPath,
+    port: portRaw ? Number(portRaw) : undefined,
+    tokenEnv: stringFlag(args.flags, "token-env"),
+    tokenFile: stringFlag(args.flags, "token-file"),
+  });
+}
+
+async function runDoctorCommand(args: ParsedArgs): Promise<void> {
+  const dir = stringFlag(args.flags, "dir");
+  const probeUrls = multiFlag(args.multiFlags, "probe-url");
+  const report = await runDoctor({ dir, probeUrls });
+
+  if (args.flags.get("json") === true) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    for (const check of report.checks) {
+      const label = check.status.toUpperCase();
+      process.stdout.write(`[${label}] ${check.id}: ${check.message}\n`);
+      if (check.remediation) {
+        process.stdout.write(`       Fix: ${check.remediation}\n`);
+      }
+    }
+    process.stdout.write(
+      `Summary: ${report.counts.pass} pass, ${report.counts.warn} warn, ${report.counts.fail} fail\n`,
+    );
+  }
+
+  if (!report.ok) {
+    process.exitCode = 1;
+  }
+}
+
 async function main(): Promise<void> {
   const args = parseCliArgs(process.argv.slice(2));
   const subcommand = args.positional[0];
@@ -226,13 +397,34 @@ async function main(): Promise<void> {
     case "dispatch":
       await runDispatchCommand(args);
       return;
+    case "mcp-proxy":
+      await runMcpProxyCommand(args);
+      return;
+    case "serve":
+      await runServeCommand(args);
+      return;
+    case "doctor":
+      await runDoctorCommand(args);
+      return;
     default:
       throw new Error(`Unknown subcommand "${subcommand}".\n\n${usage()}`);
   }
 }
 
-main().catch((err: unknown) => {
-  const message = err instanceof Error ? err.message : String(err);
-  process.stderr.write(`${message}\n`);
-  process.exitCode = 1;
-});
+function isDirectCliRun(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(resolve(entry)) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return resolve(entry) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isDirectCliRun()) {
+  main().catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`${message}\n`);
+    process.exitCode = 1;
+  });
+}
