@@ -80,9 +80,9 @@ Update `runCompile` in `src/cli.ts` to route `warning.severity === "info"` to `l
 
 **Acceptance criteria**
 
-- [ ] `info` diagnostics log via `log.info`; only `warn`/`error` diagnostics emit `log.warn` or `log.error`.
-- [ ] Repeated identical diagnostics across a compiled suite emit a single aggregated summary line with plugin list.
-- [ ] CLI test verifies both `--json` raw array preservation and aggregated text stderr output.
+- [x] `info` diagnostics log via `log.info`; only `warn`/`error` diagnostics emit `log.warn` or `log.error`.
+- [x] Repeated identical diagnostics across a compiled suite emit a single aggregated summary line with plugin list.
+- [x] CLI test verifies both `--json` raw array preservation and aggregated text stderr output.
 
 ### T-004 Implement stdio-to-Streamable-HTTP MCP proxy (`litemcp mcp-proxy`)
 
@@ -95,9 +95,9 @@ Create `src/runtime/proxy.ts` exporting `createMcpProxyServer` / `runMcpProxyCli
 
 **Acceptance criteria**
 
-- [ ] Handles `initialize`, request/response IDs, batch arrays, and notifications cleanly over stdio without interleaving non-JSON diagnostics on stdout.
-- [ ] Supports `--header <k=v>` and `--header-env <Header=Prefix:VAR>` / `--token-env <ENV>` without logging credential values.
-- [ ] In-process HTTP server tests in `src/runtime/proxy.test.ts` verify request forwarding, notification `202` handling, and error formatting.
+- [x] Handles `initialize`, request/response IDs, batch arrays, and notifications cleanly over stdio without interleaving non-JSON diagnostics on stdout.
+- [x] Supports `--header <Name=Val>` and `--header-env <Name=ENV>` / `--token-env <ENV>` without logging credential values.
+- [x] In-process HTTP server tests in `src/runtime/proxy.test.ts` verify request forwarding, notification `202` handling, and error formatting.
 
 ### T-005 Resolve local token files silently and wire `--stdio-env-proxy` in Antigravity compiler
 
@@ -110,9 +110,9 @@ Extend `src/runtime/proxy.ts` to resolve `--token-file <path>` (with `~/` home e
 
 **Acceptance criteria**
 
-- [ ] `convertMcpServerForAntigravity` rewrites env-gated remote servers to `litemcp mcp-proxy` when `stdioEnvProxy: true`, producing zero `variables` entries and zero disabled-plugin warnings.
-- [ ] Compiled `mcp_config.json` contains no secret values and no `${...}` variable placeholders for rewritten servers.
-- [ ] Token-file resolution expands `~/`, trims whitespace cleanly, and never prints secrets in debug/error messages.
+- [x] `convertMcpServerForAntigravity` rewrites env-gated remote servers to `litemcp mcp-proxy` when `stdioEnvProxy: true`, producing zero `variables` entries and zero disabled-plugin warnings.
+- [x] Compiled `mcp_config.json` contains no secret values and no `${...}` variable placeholders for rewritten servers.
+- [x] Token-file resolution expands `~/`, trims whitespace cleanly, and never prints secrets in debug/error messages.
 
 ## E-03 Canonical HTTP MCP hub and centralized OAuth 2.1
 
@@ -129,9 +129,9 @@ Create `src/runtime/oauth.ts` (or store helper) managing `$XDG_CONFIG_HOME/litem
 
 **Acceptance criteria**
 
-- [ ] Reads, saves, refreshes, and deletes cached tokens keyed by normalized resource URL.
-- [ ] Enforces `0600` permissions on POSIX and handles missing directories safely on Windows.
-- [ ] Unit tests verify corruption tolerance and expiration detection with margin.
+- [x] Reads, saves, refreshes, and deletes cached tokens keyed by normalized resource URL.
+- [x] Enforces `0600` permissions on POSIX and handles missing directories safely on Windows.
+- [x] Unit tests verify corruption tolerance and expiration detection with margin.
 
 ### T-007 Implement centralized OAuth 2.1 PKCE browser flow on upstream HTTP `401`
 
@@ -144,10 +144,10 @@ Extend `src/runtime/oauth.ts` and wire `--oauth`, `--oauth-client-id`, and `--oa
 
 **Acceptance criteria**
 
-- [ ] Single browser consent stores tokens in cache and authenticates subsequent `litemcp mcp-proxy` calls from any harness without re-prompting.
-- [ ] Refresh token flow exchanges expired access tokens transparently before falling back to browser login.
-- [ ] Enforces `127.0.0.1` loopback bind, strict `state` validation, single-use listener teardown, and clean timeout if no interactive browser completes login.
-- [ ] Integration tests in `src/runtime/proxy.test.ts` exercise full OAuth 2.1 PKCE metadata + token exchange + refresh against an in-process mock auth server.
+- [x] Single browser consent stores tokens in cache and authenticates subsequent `litemcp mcp-proxy` calls from any harness without re-prompting.
+- [x] Refresh token flow exchanges expired access tokens transparently before falling back to browser login.
+- [x] Enforces `127.0.0.1` loopback bind, strict `state` validation, single-use listener teardown, and clean timeout if no interactive browser completes login.
+- [x] Integration tests in `src/runtime/proxy.test.ts` exercise full OAuth 2.1 PKCE metadata + token exchange + refresh against an in-process mock auth server.
 
 ### T-008 Implement canonical loopback Streamable HTTP MCP hub (`litemcp serve`)
 
@@ -160,9 +160,9 @@ Create `src/runtime/serve.ts` exporting `createServeHub` and `runServeCli`, plus
 
 **Acceptance criteria**
 
-- [ ] Spawns configured backend stdio MCP servers once lazily or eagerly and keeps them warm across concurrent harness clients.
-- [ ] Enforces `Host`, `Origin`, method (`POST` on `/mcp/<name>`), body size limit, and `timingSafeEqual` Bearer token verification.
-- [ ] Tests in `src/runtime/serve.test.ts` verify `/health`, `401` rejection, `403` DNS-rebinding/Origin rejection, JSON-RPC routing, batching, and `/shutdown`.
+- [x] Spawns configured backend stdio MCP servers once lazily or eagerly and keeps them warm across concurrent harness clients.
+- [x] Enforces `Host`, `Origin`, method (`POST` on `/mcp/<name>`), body size limit, and `timingSafeEqual` Bearer token verification.
+- [x] Tests in `src/runtime/serve.test.ts` verify `/health`, `401` rejection, `403` DNS-rebinding/Origin rejection, JSON-RPC routing, batching, and `/shutdown`.
 
 ### T-009 Add detached daemon auto-start (`--autostart`) to `mcp-proxy`
 
@@ -175,8 +175,8 @@ Extend `src/runtime/proxy.ts` with `--autostart <cmd>`, `--autostart-b64 <b64>`,
 
 **Acceptance criteria**
 
-- [ ] Automatically starts an unstarted local hub on first tool call and delivers the initial JSON-RPC request without user intervention.
-- [ ] Fails cleanly with a structured JSON-RPC error if the spawned daemon does not pass `/health` before timeout.
+- [x] Automatically starts an unstarted local hub on first tool call and delivers the initial JSON-RPC request without user intervention.
+- [x] Fails cleanly with a structured JSON-RPC error if the spawned daemon does not pass `/health` before timeout.
 
 ## E-04 Workstation doctor and hardening
 
@@ -193,9 +193,9 @@ Create `src/doctor.ts` and register `litemcp doctor [--dir <compiled-dir>] [--pr
 
 **Acceptance criteria**
 
-- [ ] Reports structured pass/warn/fail checks in both human-readable text and `--json` mode.
-- [ ] Flags missing dispatcher target scripts, malformed JSON manifests, disabled-by-variables plugins, and unreachable hub `/health` URLs with actionable remediation hints.
-- [ ] Covered by `src/doctor.test.ts`.
+- [x] Reports structured pass/warn/fail checks in both human-readable text and `--json` mode.
+- [x] Flags missing dispatcher target scripts, malformed JSON manifests, disabled-by-variables plugins, and unreachable hub `/health` URLs with actionable remediation hints.
+- [x] Covered by `src/doctor.test.ts`.
 
 ### T-011 Update documentation, runbook, and examples for current CLI capabilities
 
@@ -208,8 +208,8 @@ Wait-free sync of `README.md`, `ARCHITECTURE.md`, `docs/runbook.md`, and `src/cl
 
 **Acceptance criteria**
 
-- [ ] `README.md`, `ARCHITECTURE.md`, `docs/runbook.md`, and `litemcp --help` document every implemented subcommand and flag accurately.
-- [ ] Zero stale flag names, broken relative links, or `architecture_check` errors remain.
+- [x] `README.md`, `ARCHITECTURE.md`, `docs/runbook.md`, and `litemcp --help` document every implemented subcommand and flag accurately.
+- [x] Zero stale flag names, broken relative links, or `architecture_check` errors remain.
 
 ### T-012 Verify security, performance, and cross-platform CI check suite
 
@@ -222,5 +222,5 @@ Run full security review (loopback Host/Origin checks, `0600` permissions, zero 
 
 **Acceptance criteria**
 
-- [ ] `pnpm run check` and `pnpm run build` succeed cleanly after all edits.
-- [ ] `architecture_check` reports zero errors; all `mermaid_preview` diagrams render without syntax errors.
+- [x] `pnpm run check` and `pnpm run build` succeed cleanly after all edits.
+- [x] `architecture_check` reports zero errors; all `mermaid_preview` diagrams render without syntax errors.

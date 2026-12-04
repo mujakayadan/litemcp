@@ -248,11 +248,92 @@ function isSimpleEnvPassthrough(key: string, value: string): boolean {
   return value === `\${env:${key}}` || value === `\${${key}}` || value === `$${key}`;
 }
 
+function extractSingleEnvPlaceholder(value: string): string | undefined {
+  const m = /^\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value.trim());
+  return m?.[1];
+}
+
+function extractBearerEnvPlaceholder(value: string): string | undefined {
+  const m = /^Bearer\s+\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}$/i.exec(value.trim());
+  return m?.[1];
+}
+
+function hasAnyVariablePlaceholder(value: string): boolean {
+  return /\$\{[^}]+\}/.test(value);
+}
+
+function tryBuildStdioEnvProxyEntry(
+  server: CanonicalMcpServer,
+  options: CompileOptions,
+): Record<string, unknown> | undefined {
+  if (!options.stdioEnvProxy || !server.url || hasAnyVariablePlaceholder(server.url)) {
+    return undefined;
+  }
+
+  const headers = server.headers ?? {};
+  const hasHeaderPlaceholder = Object.values(headers).some(hasAnyVariablePlaceholder);
+  if (!hasHeaderPlaceholder && (!server.variables || server.variables.length === 0)) {
+    return undefined;
+  }
+
+  let tokenEnv: string | undefined;
+  const headerEnvs: string[] = [];
+  const staticHeaders: string[] = [];
+
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === "authorization") {
+      const bearerVar = extractBearerEnvPlaceholder(value);
+      if (bearerVar) {
+        tokenEnv = bearerVar;
+        continue;
+      }
+    }
+    const envVar = extractSingleEnvPlaceholder(value);
+    if (envVar) {
+      headerEnvs.push(`${key}=${envVar}`);
+      continue;
+    }
+    if (hasAnyVariablePlaceholder(value)) {
+      return undefined;
+    }
+    staticHeaders.push(`${key}=${value}`);
+  }
+
+  if (!tokenEnv && server.variables?.length === 1 && !hasHeaderPlaceholder) {
+    tokenEnv = server.variables[0]?.name;
+  }
+
+  const binParts =
+    Array.isArray(options.litemcpBin) && options.litemcpBin.length > 0
+      ? options.litemcpBin
+      : [
+          typeof options.litemcpBin === "string" && options.litemcpBin
+            ? options.litemcpBin
+            : "litemcp",
+        ];
+  const command = binParts[0] ?? "litemcp";
+  const args = [...binParts.slice(1), "mcp-proxy", "--url", server.url];
+  if (tokenEnv) args.push("--token-env", tokenEnv);
+  if (options.proxyTokenFile) args.push("--token-file", options.proxyTokenFile);
+  for (const mapping of headerEnvs) args.push("--header-env", mapping);
+  for (const pair of staticHeaders) args.push("--header", pair);
+
+  const out: Record<string, unknown> = { command, args };
+  if (server.disabled !== undefined) out.disabled = server.disabled;
+  return out;
+}
+
 function convertMcpServerForAntigravity(
   server: CanonicalMcpServer,
   runtimeRoot: string,
+  options: CompileOptions,
   warnings: DiagnosticWarning[],
 ): Record<string, unknown> {
+  const proxied = tryBuildStdioEnvProxyEntry(server, options);
+  if (proxied) {
+    return proxied;
+  }
+
   const variablesMap = new Map<string, McpVariable>(
     (server.variables ?? []).map((v) => [v.name, v]),
   );
@@ -489,7 +570,12 @@ export function compileToAntigravity(
   if (plugin.mcpServers.length > 0) {
     const mcpServers: Record<string, Record<string, unknown>> = {};
     for (const server of plugin.mcpServers) {
-      mcpServers[server.name] = convertMcpServerForAntigravity(server, runtimeRoot, warnings);
+      mcpServers[server.name] = convertMcpServerForAntigravity(
+        server,
+        runtimeRoot,
+        options,
+        warnings,
+      );
     }
     const mcpPath = join(outDir, "mcp_config.json");
     writeJsonFile(mcpPath, { mcpServers });

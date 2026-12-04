@@ -134,4 +134,93 @@ describe("litemcp CLI", () => {
     const badCmd = spawnSync(process.execPath, [CLI_PATH, "unknown-cmd"], { encoding: "utf8" });
     expect(badCmd.status).toBe(1);
   });
+
+  it("logs info diagnostics at INFO level and aggregates repeated suite notices", () => {
+    const suite = makeTempDir("litemcp-cli-suite-");
+    const out = makeTempDir("litemcp-cli-suite-out-");
+
+    for (const name of ["plugin-a", "plugin-b"]) {
+      const pDir = join(suite, "plugins", name);
+      mkdirSync(join(pDir, ".cursor-plugin"), { recursive: true });
+      writeFileSync(
+        join(pDir, ".cursor-plugin", "plugin.json"),
+        JSON.stringify({ name, version: "1.0.0" }),
+      );
+      writeFileSync(
+        join(pDir, "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            [`${name}-read`]: {
+              url: "http://127.0.0.1:47821/mcp/test",
+              headers: { Authorization: "Bearer ${env:SHARED_TEST_TOKEN}" },
+            },
+          },
+        }),
+      );
+    }
+
+    const res = spawnSync(
+      process.execPath,
+      [CLI_PATH, "compile", join(suite, "plugins"), "--to", "antigravity", "--out", out],
+      { encoding: "utf8" },
+    );
+    expect(res.status).toBe(0);
+    expect(res.stderr).not.toContain("[WARN]");
+    const infoLines = res.stderr
+      .trim()
+      .split(/\r?\n/)
+      .filter((line) => line.includes("Declares Antigravity variables"));
+    expect(infoLines).toHaveLength(1);
+    expect(infoLines[0]).toContain("[INFO]");
+    expect(infoLines[0]).toContain('"count":2');
+    expect(infoLines[0]).toContain("plugin-a");
+    expect(infoLines[0]).toContain("plugin-b");
+
+    const jsonRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, "compile", join(suite, "plugins"), "--to", "antigravity", "--out", out, "--json"],
+      { encoding: "utf8" },
+    );
+    expect(jsonRes.status).toBe(0);
+    const parsed = JSON.parse(jsonRes.stdout) as {
+      results: Array<{ pluginName: string; warnings: Array<{ severity: string }> }>;
+    };
+    expect(parsed.results).toHaveLength(2);
+    expect(parsed.results[0]?.warnings[0]?.severity).toBe("info");
+    expect(parsed.results[1]?.warnings[0]?.severity).toBe("info");
+
+    const proxyOut = makeTempDir("litemcp-cli-proxy-out-");
+    const tokenFile = join(suite, "serve.token");
+    writeFileSync(tokenFile, "test-token-value");
+
+    const proxyCompile = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        "compile",
+        join(suite, "plugins"),
+        "--to",
+        "antigravity",
+        "--out",
+        proxyOut,
+        "--bridge-self",
+        "--stdio-env-proxy",
+        "--token-file",
+        tokenFile,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(proxyCompile.status).toBe(0);
+    expect(proxyCompile.stderr).not.toContain("Declares Antigravity variables");
+
+    const doctorRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, "doctor", "--dir", proxyOut, "--json"],
+      { encoding: "utf8" },
+    );
+    expect(doctorRes.status).toBe(0);
+    const doctorJson = JSON.parse(doctorRes.stdout) as { ok: boolean; counts: { fail: number } };
+    expect(doctorJson.ok).toBe(true);
+    expect(doctorJson.counts.fail).toBe(0);
+  });
 });
