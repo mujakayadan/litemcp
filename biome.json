@@ -30,10 +30,6 @@
     {
       "includes": ["package.json"],
       "json": { "formatter": { "expand": "always" } }
-    },
-    {
-      "includes": [".release-please-manifest.json"],
-      "formatter": { "enabled": false }
     }
   ]
 }

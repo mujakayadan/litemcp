@@ -1,4 +1,4 @@
-# GitOps pull request policy: main only takes promotions (dev, qa, staging) and bot PRs;
+# GitOps pull request policy: main only takes promotions (dev, qa, staging) and Dependabot;
 # other branches are <github-user>/<type>/<kebab-name>; titles follow Conventional Commits.
 name: pr-policy
 
@@ -23,13 +23,13 @@ jobs:
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
           envs='^(main|dev|qa|staging)$'
-          bots='^(dependabot/.+|release-please--.+)$'
+          bots='^dependabot/.+$'
           types='feat|fix|chore|docs|refactor|perf|test|build|ci|style|revert|hotfix'
           branch_re="^([A-Za-z0-9-]+)/($types)/[a-z0-9][a-z0-9._-]*$"
           title_re='^(feat|fix|chore|docs|refactor|perf|test|build|ci|style|revert)(\([a-z0-9._/-]+\))?!?: .+'
 
           if [[ "$BASE" == main && ! "$HEAD" =~ ^(dev|qa|staging)$ && ! "$HEAD" =~ $bots ]]; then
-            fail "main only accepts pull requests from dev, qa, staging, Dependabot or release-please, not '$HEAD'. Target dev."
+            fail "main only accepts pull requests from dev, qa, staging or Dependabot, not '$HEAD'. Target dev."
           fi
           if [[ ! "$HEAD" =~ $envs && ! "$HEAD" =~ $bots ]]; then
             [[ "$HEAD" =~ $branch_re ]] \
