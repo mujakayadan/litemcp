@@ -47,6 +47,8 @@ const CLAUDE_EVENTS = new Set([
   "SubagentStop",
 ]);
 
+const GEMINI_CLI_EVENTS = new Set(["BeforeTool", "AfterTool", "BeforeAgent", "SessionEnd"]);
+
 const CURSOR_EVENTS = new Set([
   "sessionStart",
   "beforeSubmitPrompt",
@@ -102,6 +104,9 @@ export function detectHarness(raw: Record<string, unknown>): HarnessId {
   const hookEvent = asString(raw.hook_event_name);
   if (hookEvent && CURSOR_EVENTS.has(hookEvent)) {
     return "cursor";
+  }
+  if (hookEvent && GEMINI_CLI_EVENTS.has(hookEvent)) {
+    return "gemini-cli";
   }
   if (hookEvent && CLAUDE_EVENTS.has(hookEvent)) {
     return "claude-code";
@@ -322,13 +327,18 @@ function normalizeClaude(
 
   if (rawEvent === "SessionStart") {
     event = "sessionStart";
-  } else if (rawEvent === "UserPromptSubmit") {
+  } else if (rawEvent === "UserPromptSubmit" || rawEvent === "BeforeAgent") {
     event = "beforePrompt";
-  } else if (rawEvent === "Stop" || rawEvent === "SubagentStop") {
+  } else if (rawEvent === "Stop" || rawEvent === "SubagentStop" || rawEvent === "SessionEnd") {
     event = "stop";
-  } else if (rawEvent === "PreToolUse" || rawEvent === "PostToolUse") {
-    const isPost = rawEvent === "PostToolUse";
-    if (toolName === "Bash") {
+  } else if (
+    rawEvent === "PreToolUse" ||
+    rawEvent === "PostToolUse" ||
+    rawEvent === "BeforeTool" ||
+    rawEvent === "AfterTool"
+  ) {
+    const isPost = rawEvent === "PostToolUse" || rawEvent === "AfterTool";
+    if (toolName === "Bash" || toolName === "run_shell_command") {
       event = isPost ? "afterShell" : "beforeShell";
       command = asString(toolInput.command);
     } else if (toolName === "Edit" || toolName === "MultiEdit" || toolName === "Write") {
@@ -374,8 +384,12 @@ export function normalizeHookInput(
       return normalizeAntigravity(raw, options);
     case "claude-code":
       return normalizeClaude(raw, options);
+    case "gemini-cli":
+      return { ...normalizeClaude(raw, options), harness: "gemini-cli" };
     case "codex":
-      return normalizeCursor(raw, options.event);
+    case "opencode":
+    case "copilot":
+      return { ...normalizeCursor(raw, options.event), harness };
     default: {
       const exhaustive: never = harness;
       throw new Error(`Unsupported harness: ${String(exhaustive)}`);
@@ -388,6 +402,8 @@ export function toHarnessEventName(harness: HarnessId, event: CanonicalHookEvent
   switch (harness) {
     case "cursor":
     case "codex":
+    case "opencode":
+    case "copilot":
       switch (event) {
         case "sessionStart":
           return "sessionStart";
@@ -458,6 +474,28 @@ export function toHarnessEventName(harness: HarnessId, event: CanonicalHookEvent
           return exhaustive;
         }
       }
+    case "gemini-cli":
+      switch (event) {
+        case "sessionStart":
+          return "SessionStart";
+        case "beforePrompt":
+          return "BeforeAgent";
+        case "beforeShell":
+        case "beforeMcp":
+        case "preToolUse":
+          return "BeforeTool";
+        case "afterShell":
+        case "afterMcp":
+        case "afterFileEdit":
+        case "postToolUse":
+          return "AfterTool";
+        case "stop":
+          return "SessionEnd";
+        default: {
+          const exhaustive: never = event;
+          return exhaustive;
+        }
+      }
     default: {
       const exhaustive: never = harness;
       return exhaustive;
@@ -473,7 +511,9 @@ export function toHarnessPayload(
   const cwd = input.cwd ?? input.workspaceRoots?.[0];
   switch (target) {
     case "cursor":
-    case "codex": {
+    case "codex":
+    case "opencode":
+    case "copilot": {
       const payload: Record<string, unknown> = {
         hook_event_name: toHarnessEventName(target, input.event),
       };
@@ -539,7 +579,8 @@ export function toHarnessPayload(
       }
       return payload;
     }
-    case "claude-code": {
+    case "claude-code":
+    case "gemini-cli": {
       const payload: Record<string, unknown> = {
         hook_event_name: toHarnessEventName(target, input.event),
       };
@@ -547,7 +588,7 @@ export function toHarnessPayload(
       if (cwd) payload.cwd = cwd;
       if (input.prompt !== undefined) payload.prompt = input.prompt;
       if (input.event === "beforeShell" || input.event === "afterShell") {
-        payload.tool_name = "Bash";
+        payload.tool_name = target === "gemini-cli" ? "run_shell_command" : "Bash";
         payload.tool_input = { command: input.command ?? "" };
       } else if (input.event === "beforeMcp" || input.event === "afterMcp") {
         payload.tool_name = input.mcpServer
