@@ -3,8 +3,17 @@ export {
   isAntigravityPluginDir,
   readAntigravityPlugin,
 } from "./adapters/antigravity.ts";
-export { compileToClaudeCode } from "./adapters/claude.ts";
-export { compileToCodex } from "./adapters/codex.ts";
+export {
+  compileToClaudeCode,
+  isClaudeCodePluginDir,
+  readClaudeCodePlugin,
+} from "./adapters/claude.ts";
+export {
+  compileToCodex,
+  isCodexPluginDir,
+  parseCodexMcpToml,
+  readCodexPlugin,
+} from "./adapters/codex.ts";
 export {
   compileToCursor,
   discoverCursorMarketplacePlugins,

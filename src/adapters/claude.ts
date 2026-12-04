@@ -1,21 +1,207 @@
-import { join, resolve } from "node:path";
-import { serializeFrontmatter } from "../frontmatter.ts";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { parseFrontmatter, serializeFrontmatter } from "../frontmatter.ts";
 import type {
+  CanonicalAgent,
+  CanonicalHookEntry,
   CanonicalHookEvent,
   CanonicalPlugin,
+  CanonicalRule,
   CompileOptions,
   CompileResult,
   DiagnosticWarning,
 } from "../types.ts";
 import {
+  asString,
   copyPluginRuntime,
   ensureDir,
+  inferFirstLineDescription,
   mapToolsToClaude,
+  parseAuthor,
+  parseMcpServersMap,
+  parseRepository,
+  readCommandMarkdownSkills,
+  readJsonObject,
+  readSkillsDirectory,
   resolveRootTokens,
   writeJsonFile,
   writeSkillsDirectory,
   writeTextFile,
 } from "./shared.ts";
+
+/** Detect whether a directory is a Claude Code plugin. */
+export function isClaudeCodePluginDir(dir: string): boolean {
+  return (
+    existsSync(join(dir, ".claude-plugin", "plugin.json")) || existsSync(join(dir, ".mcp.json"))
+  );
+}
+
+function mapClaudeEvent(
+  eventName: string,
+  matcher: string | undefined,
+): CanonicalHookEvent | undefined {
+  switch (eventName) {
+    case "SessionStart":
+      return "sessionStart";
+    case "UserPromptSubmit":
+      return "beforePrompt";
+    case "Stop":
+    case "SubagentStop":
+      return "stop";
+    case "PreToolUse":
+      if (matcher && /\bBash\b/.test(matcher)) return "beforeShell";
+      if (matcher?.includes("mcp__")) return "beforeMcp";
+      return "preToolUse";
+    case "PostToolUse":
+      if (matcher && /\bBash\b/.test(matcher)) return "afterShell";
+      if (matcher && /\b(?:Edit|MultiEdit|Write)\b/.test(matcher)) return "afterFileEdit";
+      if (matcher?.includes("mcp__")) return "afterMcp";
+      return "postToolUse";
+    default:
+      return undefined;
+  }
+}
+
+function readClaudeHooks(hooksPath: string): CanonicalHookEntry[] {
+  if (!existsSync(hooksPath)) return [];
+  const doc = readJsonObject(hooksPath);
+  const rawHooks = doc.hooks;
+  if (!rawHooks || typeof rawHooks !== "object" || Array.isArray(rawHooks)) return [];
+
+  const entries: CanonicalHookEntry[] = [];
+  for (const [eventName, rawGroups] of Object.entries(rawHooks)) {
+    if (!Array.isArray(rawGroups)) continue;
+    for (const group of rawGroups) {
+      if (!group || typeof group !== "object" || Array.isArray(group)) continue;
+      const rec = group as Record<string, unknown>;
+      const matcher = asString(rec.matcher);
+      const event = mapClaudeEvent(eventName, matcher);
+      if (!event) continue;
+      const handlers = Array.isArray(rec.hooks) ? rec.hooks : [];
+      for (const item of handlers) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const handler = item as Record<string, unknown>;
+        const command = asString(handler.command);
+        if (!command) continue;
+        entries.push({
+          event,
+          command,
+          toolMatcher: matcher,
+          timeoutSec: typeof handler.timeout === "number" ? handler.timeout : undefined,
+        });
+      }
+    }
+  }
+  return entries;
+}
+
+function readClaudeRules(sourceDir: string): CanonicalRule[] {
+  const rules: CanonicalRule[] = [];
+  const rulesDir = join(sourceDir, "rules");
+  if (existsSync(rulesDir)) {
+    for (const entry of readdirSync(rulesDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+      const filePath = join(rulesDir, entry.name);
+      const parsed = parseFrontmatter(readFileSync(filePath, "utf8"));
+      const paths = parsed.data.paths;
+      const globs = Array.isArray(paths)
+        ? paths
+        : typeof paths === "string" && paths.trim()
+          ? paths.split(",").map((s) => s.trim())
+          : undefined;
+      rules.push({
+        name: entry.name.replace(/\.md$/, ""),
+        description: asString(parsed.data.description),
+        trigger: globs && globs.length > 0 ? "glob" : "always_on",
+        globs,
+        content: parsed.body,
+        sourcePath: filePath,
+      });
+    }
+  }
+
+  const rootClaudeMd = join(sourceDir, "CLAUDE.md");
+  if (existsSync(rootClaudeMd)) {
+    rules.push({
+      name: "claude",
+      trigger: "always_on",
+      content: readFileSync(rootClaudeMd, "utf8"),
+      sourcePath: rootClaudeMd,
+    });
+  }
+  return rules;
+}
+
+function readClaudeAgents(agentsDir: string): CanonicalAgent[] {
+  if (!existsSync(agentsDir)) return [];
+  const agents: CanonicalAgent[] = [];
+  for (const entry of readdirSync(agentsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const filePath = join(agentsDir, entry.name);
+    const parsed = parseFrontmatter(readFileSync(filePath, "utf8"));
+    const fallbackName = entry.name.replace(/\.md$/, "");
+    const name = asString(parsed.data.name) ?? fallbackName;
+    const description =
+      asString(parsed.data.description) ?? inferFirstLineDescription(parsed.body, name);
+    const rawTools = parsed.data.tools;
+    const tools = Array.isArray(rawTools)
+      ? rawTools
+      : typeof rawTools === "string" && rawTools.trim()
+        ? rawTools.split(",").map((s) => s.trim())
+        : undefined;
+
+    const writeTools = new Set([
+      "edit",
+      "multiedit",
+      "write",
+      "bash",
+      "edit_file",
+      "write_file",
+      "run_command",
+    ]);
+    const readonly = tools ? !tools.some((t) => writeTools.has(t.toLowerCase())) : false;
+
+    agents.push({
+      name,
+      description,
+      prompt: parsed.body,
+      readonly,
+      tools,
+      model: asString(parsed.data.model),
+      sourcePath: filePath,
+    });
+  }
+  return agents;
+}
+
+/** Read a Claude Code plugin directory into the canonical plugin representation. */
+export function readClaudeCodePlugin(pluginDir: string): CanonicalPlugin {
+  const sourceDir = resolve(pluginDir);
+  const manifestPath = join(sourceDir, ".claude-plugin", "plugin.json");
+  const manifest = existsSync(manifestPath) ? readJsonObject(manifestPath) : {};
+
+  const skills = [
+    ...readSkillsDirectory(join(sourceDir, "skills")),
+    ...readCommandMarkdownSkills(join(sourceDir, "commands")),
+  ];
+
+  return {
+    name: asString(manifest.name) ?? basename(sourceDir),
+    version: asString(manifest.version),
+    description: asString(manifest.description),
+    author: parseAuthor(manifest.author),
+    license: asString(manifest.license),
+    homepage: asString(manifest.homepage),
+    repository: parseRepository(manifest.repository),
+    sourceDir,
+    sourceHarness: "claude-code",
+    mcpServers: parseMcpServersMap(join(sourceDir, ".mcp.json")),
+    hooks: readClaudeHooks(join(sourceDir, "hooks", "hooks.json")),
+    rules: readClaudeRules(sourceDir),
+    skills,
+    agents: readClaudeAgents(join(sourceDir, "agents")),
+  };
+}
 
 function toClaudeEvent(event: CanonicalHookEvent): { eventName: string; matcher?: string } {
   switch (event) {

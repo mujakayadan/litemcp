@@ -5,8 +5,12 @@ import {
   isAntigravityPluginDir,
   readAntigravityPlugin,
 } from "./adapters/antigravity.ts";
-import { compileToClaudeCode } from "./adapters/claude.ts";
-import { compileToCodex } from "./adapters/codex.ts";
+import {
+  compileToClaudeCode,
+  isClaudeCodePluginDir,
+  readClaudeCodePlugin,
+} from "./adapters/claude.ts";
+import { compileToCodex, isCodexPluginDir, readCodexPlugin } from "./adapters/codex.ts";
 import {
   compileToCursor,
   discoverCursorMarketplacePlugins,
@@ -36,9 +40,11 @@ export interface SuiteCompileResult {
 /** Detect source harness format of a plugin directory. */
 export function detectPluginHarness(pluginDir: string): HarnessId {
   const dir = resolve(pluginDir);
-  if (isCursorPluginDir(dir)) return "cursor";
+  if (existsSync(join(dir, ".cursor-plugin", "plugin.json"))) return "cursor";
+  if (isClaudeCodePluginDir(dir)) return "claude-code";
   if (isAntigravityPluginDir(dir)) return "antigravity";
-  if (existsSync(join(dir, ".claude-plugin", "plugin.json"))) return "claude-code";
+  if (isCodexPluginDir(dir)) return "codex";
+  if (isCursorPluginDir(dir)) return "cursor";
   throw new Error(`Could not recognize plugin format in ${dir}`);
 }
 
@@ -52,8 +58,9 @@ export function readPlugin(pluginDir: string, sourceHarness?: HarnessId): Canoni
     case "antigravity":
       return readAntigravityPlugin(dir);
     case "claude-code":
+      return readClaudeCodePlugin(dir);
     case "codex":
-      return readCursorPlugin(dir);
+      return readCodexPlugin(dir);
     default: {
       const exhaustive: never = harness;
       throw new Error(`Unsupported source harness: ${String(exhaustive)}`);
@@ -80,7 +87,7 @@ export function discoverPlugins(sourcePath: string): string[] {
   const children = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => join(dir, entry.name))
-    .filter((child) => isCursorPluginDir(child) || isAntigravityPluginDir(child));
+    .filter((child) => isSinglePluginInput(child));
   return children;
 }
 
@@ -152,5 +159,11 @@ export function compileSuite(
 
 function isSinglePluginInput(sourcePath: string): boolean {
   const dir = resolve(sourcePath);
-  return isCursorPluginDir(dir) || isAntigravityPluginDir(dir);
+  return (
+    existsSync(join(dir, ".cursor-plugin", "plugin.json")) ||
+    isClaudeCodePluginDir(dir) ||
+    isAntigravityPluginDir(dir) ||
+    isCodexPluginDir(dir) ||
+    isCursorPluginDir(dir)
+  );
 }

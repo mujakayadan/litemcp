@@ -2,7 +2,6 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "../frontmatter.ts";
 import type {
-  AuthorInfo,
   CanonicalAgent,
   CanonicalHookEntry,
   CanonicalHookEvent,
@@ -13,15 +12,19 @@ import type {
   CompileResult,
   DiagnosticWarning,
   McpVariable,
-  RepositoryInfo,
   RuleTrigger,
 } from "../types.ts";
 import {
+  asBoolean,
+  asString,
   copyPluginRuntime,
   ensureDir,
   inferFirstLineDescription,
   mapToolsToAntigravity,
   normalizeAntigravityGlobs,
+  parseAuthor,
+  parseMcpServersMap,
+  parseRepository,
   readJsonObject,
   readSkillsDirectory,
   resolveCwdPath,
@@ -36,89 +39,9 @@ const RULE_BYTES_CAP = 24_000;
 const EDIT_TOOL_MATCHER =
   "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file";
 
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function asBoolean(value: unknown): boolean | undefined {
-  return typeof value === "boolean" ? value : undefined;
-}
-
-function asStringArray(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const out = value.filter((item): item is string => typeof item === "string");
-  return out.length > 0 ? out : undefined;
-}
-
-function asStringRecord(value: unknown): Record<string, string> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (typeof v === "string") out[k] = v;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function parseAuthor(value: unknown): AuthorInfo | undefined {
-  if (typeof value === "string" && value.trim()) return { name: value.trim() };
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const rec = value as Record<string, unknown>;
-    const name = asString(rec.name);
-    if (name) return { name, url: asString(rec.url) };
-  }
-  return undefined;
-}
-
-function parseRepository(value: unknown): RepositoryInfo | undefined {
-  if (typeof value === "string" && value.trim()) return { url: value.trim() };
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const rec = value as Record<string, unknown>;
-    const url = asString(rec.url);
-    if (url) return { type: asString(rec.type), url };
-  }
-  return undefined;
-}
-
 /** Detect whether a directory is an Antigravity native plugin. */
 export function isAntigravityPluginDir(dir: string): boolean {
   return existsSync(join(dir, "plugin.json")) && !existsSync(join(dir, ".cursor-plugin"));
-}
-
-function readAntigravityMcp(mcpPath: string): CanonicalMcpServer[] {
-  if (!existsSync(mcpPath)) return [];
-  const doc = readJsonObject(mcpPath);
-  const rawServers = doc.mcpServers;
-  if (!rawServers || typeof rawServers !== "object" || Array.isArray(rawServers)) return [];
-
-  const servers: CanonicalMcpServer[] = [];
-  for (const [name, raw] of Object.entries(rawServers)) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const spec = raw as Record<string, unknown>;
-    const rawVars = Array.isArray(spec.variables) ? spec.variables : undefined;
-    const variables: McpVariable[] | undefined = rawVars
-      ? rawVars
-          .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
-          .map((v) => ({
-            name: asString(v.name) ?? "",
-            title: asString(v.title) ?? "",
-            description: asString(v.description),
-          }))
-          .filter((v) => v.name !== "")
-      : undefined;
-
-    servers.push({
-      name,
-      command: asString(spec.command),
-      args: asStringArray(spec.args),
-      env: asStringRecord(spec.env),
-      cwd: asString(spec.cwd),
-      url: asString(spec.url) ?? asString(spec.serverUrl),
-      headers: asStringRecord(spec.headers),
-      disabled: asBoolean(spec.disabled),
-      variables: variables && variables.length > 0 ? variables : undefined,
-    });
-  }
-  return servers;
 }
 
 function mapAntigravityEvent(
@@ -278,7 +201,7 @@ export function readAntigravityPlugin(pluginDir: string): CanonicalPlugin {
     disabled: asBoolean(manifest.disabled),
     sourceDir,
     sourceHarness: "antigravity",
-    mcpServers: readAntigravityMcp(join(sourceDir, "mcp_config.json")),
+    mcpServers: parseMcpServersMap(join(sourceDir, "mcp_config.json")),
     hooks: readAntigravityHooks(join(sourceDir, "hooks.json")),
     rules: readAntigravityRules(join(sourceDir, "rules")),
     skills: readSkillsDirectory(join(sourceDir, "skills")),

@@ -1,7 +1,122 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "../frontmatter.ts";
-import type { CanonicalSkill, DiagnosticWarning } from "../types.ts";
+import type {
+  AuthorInfo,
+  CanonicalMcpServer,
+  CanonicalSkill,
+  DiagnosticWarning,
+  McpVariable,
+  RepositoryInfo,
+} from "../types.ts";
+
+export function asString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+export function asBoolean(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+export function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
+export function asStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out = value.filter((item): item is string => typeof item === "string");
+  return out.length > 0 ? out : undefined;
+}
+
+export function asStringRecord(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function parseAuthor(value: unknown): AuthorInfo | undefined {
+  if (typeof value === "string" && value.trim()) return { name: value.trim() };
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    const name = asString(rec.name);
+    if (name) return { name, url: asString(rec.url) };
+  }
+  return undefined;
+}
+
+export function parseRepository(value: unknown): RepositoryInfo | undefined {
+  if (typeof value === "string" && value.trim()) return { url: value.trim() };
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    const url = asString(rec.url);
+    if (url) return { type: asString(rec.type), url };
+  }
+  return undefined;
+}
+
+export function parseMcpServersMap(mcpPath: string): CanonicalMcpServer[] {
+  if (!existsSync(mcpPath)) return [];
+  const doc = readJsonObject(mcpPath);
+  const rawServers = doc.mcpServers;
+  if (!rawServers || typeof rawServers !== "object" || Array.isArray(rawServers)) return [];
+
+  const servers: CanonicalMcpServer[] = [];
+  for (const [name, raw] of Object.entries(rawServers)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const spec = raw as Record<string, unknown>;
+    const rawVars = Array.isArray(spec.variables) ? spec.variables : undefined;
+    const variables: McpVariable[] | undefined = rawVars
+      ? rawVars
+          .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
+          .map((v) => ({
+            name: asString(v.name) ?? "",
+            title: asString(v.title) ?? "",
+            description: asString(v.description),
+          }))
+          .filter((v) => v.name !== "")
+      : undefined;
+
+    servers.push({
+      name,
+      command: asString(spec.command),
+      args: asStringArray(spec.args),
+      env: asStringRecord(spec.env),
+      cwd: asString(spec.cwd),
+      url: asString(spec.url) ?? asString(spec.serverUrl),
+      headers: asStringRecord(spec.headers),
+      disabled: asBoolean(spec.disabled),
+      variables: variables && variables.length > 0 ? variables : undefined,
+    });
+  }
+  return servers;
+}
+
+/** Convert slash-command or prompt markdown files (`commands/*.md`, `prompts/*.md`) into skills. */
+export function readCommandMarkdownSkills(commandsDir: string): CanonicalSkill[] {
+  if (!existsSync(commandsDir)) return [];
+  const skills: CanonicalSkill[] = [];
+  for (const entry of readdirSync(commandsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const filePath = join(commandsDir, entry.name);
+    const parsed = parseFrontmatter(readFileSync(filePath, "utf8"));
+    const name = entry.name.replace(/\.md$/, "");
+    const body = parsed.body
+      .replace(/\$ARGUMENTS|\$\d+|\{\{args\}\}/g, "what the user asked for")
+      .trimStart();
+    const description = asString(parsed.data.description) ?? inferFirstLineDescription(body, name);
+    skills.push({
+      name,
+      description,
+      content: body,
+      dirPath: commandsDir,
+      extraDirs: [],
+    });
+  }
+  return skills;
+}
 
 export function ensureDir(dirPath: string): void {
   mkdirSync(dirPath, { recursive: true });

@@ -2,23 +2,27 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "../frontmatter.ts";
 import type {
-  AuthorInfo,
   CanonicalAgent,
   CanonicalHookEntry,
   CanonicalHookEvent,
-  CanonicalMcpServer,
   CanonicalPlugin,
   CanonicalRule,
   CompileOptions,
   CompileResult,
   DiagnosticWarning,
-  RepositoryInfo,
   RuleTrigger,
 } from "../types.ts";
 import {
+  asBoolean,
+  asNumber,
+  asString,
+  asStringArray,
   copyPluginRuntime,
   ensureDir,
   inferFirstLineDescription,
+  parseAuthor,
+  parseMcpServersMap,
+  parseRepository,
   readJsonObject,
   readSkillsDirectory,
   writeJsonFile,
@@ -49,77 +53,6 @@ const CANONICAL_TO_CURSOR_EVENT: Record<CanonicalHookEvent, string> = {
   postToolUse: "afterMCPExecution",
   stop: "stop",
 };
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function asBoolean(value: unknown): boolean | undefined {
-  return typeof value === "boolean" ? value : undefined;
-}
-
-function asNumber(value: unknown): number | undefined {
-  return typeof value === "number" ? value : undefined;
-}
-
-function asStringArray(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const out = value.filter((item): item is string => typeof item === "string");
-  return out.length > 0 ? out : undefined;
-}
-
-function asStringRecord(value: unknown): Record<string, string> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (typeof v === "string") out[k] = v;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function parseAuthor(value: unknown): AuthorInfo | undefined {
-  if (typeof value === "string" && value.trim()) return { name: value.trim() };
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const rec = value as Record<string, unknown>;
-    const name = asString(rec.name);
-    if (name) return { name, url: asString(rec.url) };
-  }
-  return undefined;
-}
-
-function parseRepository(value: unknown): RepositoryInfo | undefined {
-  if (typeof value === "string" && value.trim()) return { url: value.trim() };
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const rec = value as Record<string, unknown>;
-    const url = asString(rec.url);
-    if (url) return { type: asString(rec.type), url };
-  }
-  return undefined;
-}
-
-function readCursorMcp(mcpPath: string): CanonicalMcpServer[] {
-  if (!existsSync(mcpPath)) return [];
-  const doc = readJsonObject(mcpPath);
-  const rawServers = doc.mcpServers;
-  if (!rawServers || typeof rawServers !== "object" || Array.isArray(rawServers)) return [];
-
-  const servers: CanonicalMcpServer[] = [];
-  for (const [name, raw] of Object.entries(rawServers)) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const spec = raw as Record<string, unknown>;
-    servers.push({
-      name,
-      command: asString(spec.command),
-      args: asStringArray(spec.args),
-      env: asStringRecord(spec.env),
-      cwd: asString(spec.cwd),
-      url: asString(spec.url) ?? asString(spec.serverUrl),
-      headers: asStringRecord(spec.headers),
-      disabled: asBoolean(spec.disabled),
-    });
-  }
-  return servers;
-}
 
 function readCursorHooks(hooksPath: string): CanonicalHookEntry[] {
   if (!existsSync(hooksPath)) return [];
@@ -242,7 +175,7 @@ export function readCursorPlugin(pluginDir: string): CanonicalPlugin {
     disabled: asBoolean(manifest.disabled),
     sourceDir,
     sourceHarness: "cursor",
-    mcpServers: readCursorMcp(join(sourceDir, "mcp.json")),
+    mcpServers: parseMcpServersMap(join(sourceDir, "mcp.json")),
     hooks: readCursorHooks(join(sourceDir, "hooks", "hooks.json")),
     rules: readCursorRules(join(sourceDir, "rules")),
     skills: readSkillsDirectory(join(sourceDir, "skills")),
