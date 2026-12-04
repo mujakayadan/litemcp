@@ -8,13 +8,24 @@
   "engines": {
     "node": ">=24"
   },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./src/index.ts"
+    }
   },
   "bin": {
     "litemcp": "./src/cli.ts"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "pnpm run build",
     "lint": "biome check .",
     "format": "biome check --write .",
     "typecheck": "tsc",

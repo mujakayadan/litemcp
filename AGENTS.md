@@ -6,6 +6,7 @@
 - Package manager: `pnpm` only.
 - Formatter & linter: Biome (`pnpm run format`, `pnpm run lint`).
 - Typecheck: `pnpm run typecheck`.
+- Build (`dist/`): `pnpm run build`.
 - Tests: Vitest (`pnpm test`, tests live beside source files as `*.test.ts`).
 - Full verification: `pnpm run check`.
 
