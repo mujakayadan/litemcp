@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener, type Server } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -14,6 +15,7 @@ import {
 } from "./oauth.ts";
 import { forwardJsonRpcLine, resolveLocalBearerToken, runMcpProxyStdio } from "./proxy.ts";
 
+const CLI_PATH = resolve(import.meta.dirname, "..", "cli.ts");
 const tempDirs: string[] = [];
 const openServers: Server[] = [];
 
@@ -21,6 +23,22 @@ function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+async function getFreePort(): Promise<number> {
+  return new Promise((resolvePort, rejectPort) => {
+    const srv = createNetServer();
+    srv.once("error", rejectPort);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === "string") {
+        srv.close(() => rejectPort(new Error("Failed to allocate ephemeral port")));
+        return;
+      }
+      const { port } = addr;
+      srv.close((err) => (err ? rejectPort(err) : resolvePort(port)));
+    });
+  });
 }
 
 async function startHttpServer(handler: RequestListener): Promise<{ server: Server; url: string }> {
@@ -373,5 +391,81 @@ describe("mcp-proxy and OAuth 2.1 runtime", () => {
       id: 9,
       result: { restarted: true },
     });
+  });
+
+  it("autostarts detached `litemcp serve` via shell string across harnesses and shuts down cleanly", async () => {
+    const suiteDir = makeTempDir("litemcp-proxy-autostart-real-");
+    mkdirSync(join(suiteDir, ".litemcp"), { recursive: true });
+    writeFileSync(
+      join(suiteDir, "hub.ts"),
+      `export async function buildHubHandlers() {
+  return {
+    suiteRead: (m: Record<string, unknown>) =>
+      m.id === undefined ? undefined : { jsonrpc: "2.0", id: m.id, result: { live: true } },
+  };
+}
+`,
+    );
+    writeFileSync(
+      join(suiteDir, ".litemcp", "suite.json"),
+      JSON.stringify({ name: "autostart-suite", plugins: [], hub: { entry: "hub.ts" } }),
+    );
+
+    const tokenFile = join(suiteDir, "serve.token");
+    const port = await getFreePort();
+    const quote = (s: string): string => `"${s.replace(/"/g, '\\"')}"`;
+    const autostartCmd = [
+      quote(process.execPath),
+      quote(CLI_PATH),
+      "serve",
+      "--config",
+      quote(suiteDir),
+      "--port",
+      String(port),
+      "--token-env",
+      "LITEMCP_NONEXISTENT_AUTOSTART_TOKEN",
+      "--token-file",
+      quote(tokenFile),
+    ].join(" ");
+
+    try {
+      const reply = await forwardJsonRpcLine(
+        JSON.stringify({ jsonrpc: "2.0", id: 42, method: "ping" }),
+        {
+          url: `http://127.0.0.1:${port}/mcp/suiteRead`,
+          tokenEnv: "LITEMCP_NONEXISTENT_AUTOSTART_TOKEN",
+          tokenFiles: [tokenFile],
+          env: {},
+          autostart: autostartCmd,
+          startupTimeoutMs: 5000,
+        },
+      );
+
+      expect(JSON.parse(reply[0] ?? "")).toEqual({
+        jsonrpc: "2.0",
+        id: 42,
+        result: { live: true },
+      });
+      expect(existsSync(tokenFile)).toBe(true);
+    } finally {
+      if (existsSync(tokenFile)) {
+        const token = readFileSync(tokenFile, "utf8").trim();
+        await fetch(`http://127.0.0.1:${port}/shutdown`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => {});
+      }
+    }
+  });
+
+  it("fails fast when --autostart daemon exits non-zero before /health passes", async () => {
+    const port = await getFreePort();
+    await expect(
+      forwardJsonRpcLine(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }), {
+        url: `http://127.0.0.1:${port}/mcp/demo`,
+        autostart: [process.execPath, "-e", "process.exit(2)"],
+        startupTimeoutMs: 4000,
+      }),
+    ).rejects.toThrow(/exited with code 2/i);
   });
 });
