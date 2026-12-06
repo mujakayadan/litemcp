@@ -60,6 +60,19 @@ const CURSOR_EVENTS = new Set([
   "stop",
 ]);
 
+const CANONICAL_EVENTS = new Set<CanonicalHookEvent>([
+  "sessionStart",
+  "beforePrompt",
+  "beforeShell",
+  "beforeMcp",
+  "afterShell",
+  "afterMcp",
+  "afterFileEdit",
+  "preToolUse",
+  "postToolUse",
+  "stop",
+]);
+
 export interface NormalizeOptions {
   harness?: HarnessId | undefined;
   event?: CanonicalHookEvent | undefined;
@@ -113,6 +126,12 @@ export function detectHarness(raw: Record<string, unknown>): HarnessId {
   }
   if ("mcp_server_name" in raw || "generation_id" in raw) {
     return "cursor";
+  }
+  if (
+    raw.harness === "canonical" ||
+    (typeof raw.event === "string" && CANONICAL_EVENTS.has(raw.event as CanonicalHookEvent))
+  ) {
+    return "canonical";
   }
   return "antigravity";
 }
@@ -371,6 +390,67 @@ function normalizeClaude(
   };
 }
 
+function normalizeCanonical(
+  raw: Record<string, unknown>,
+  options: NormalizeOptions,
+): CanonicalHookInput {
+  const rawEvent = asString(raw.event);
+  const event: CanonicalHookEvent =
+    rawEvent && CANONICAL_EVENTS.has(rawEvent as CanonicalHookEvent)
+      ? (rawEvent as CanonicalHookEvent)
+      : (options.event ?? "preToolUse");
+
+  const rawEdits = Array.isArray(raw.edits)
+    ? raw.edits.map((item) => {
+        const rec = asRecord(item);
+        return {
+          oldString: asString(rec.oldString) ?? asString(rec.old_string),
+          newString: asString(rec.newString) ?? asString(rec.new_string),
+        };
+      })
+    : undefined;
+
+  let mcpServer = asString(raw.mcpServer);
+  let mcpTool = asString(raw.mcpTool);
+  const toolName = asString(raw.toolName) ?? mcpTool;
+
+  if (
+    (event === "beforeMcp" || event === "afterMcp") &&
+    !mcpServer &&
+    (mcpTool || toolName) &&
+    options.mcpServerHints &&
+    options.mcpServerHints.length > 0
+  ) {
+    const inferred = inferMcpIdentity(mcpTool ?? toolName ?? "", undefined, options.mcpServerHints);
+    mcpServer = inferred.mcpServer;
+    mcpTool = inferred.mcpTool;
+  }
+
+  return {
+    harness: "canonical",
+    event,
+    conversationId: asString(raw.conversationId),
+    cwd: asString(raw.cwd),
+    workspaceRoots: asStringArray(raw.workspaceRoots),
+    prompt: asString(raw.prompt),
+    command: asString(raw.command),
+    mcpServer,
+    mcpTool,
+    toolName: mcpTool ?? toolName,
+    toolInput: raw.toolInput,
+    filePath: asString(raw.filePath),
+    edits: rawEdits,
+    output: asString(raw.output),
+    resultJson: asString(raw.resultJson),
+    error: asString(raw.error),
+    status: asString(raw.status),
+    loopCount: asNumber(raw.loopCount),
+    continuationActive: asBoolean(raw.continuationActive),
+    terminationReason: asString(raw.terminationReason),
+    raw,
+  };
+}
+
 /** Normalize a raw harness stdin hook payload into the canonical hook input model. */
 export function normalizeHookInput(
   raw: Record<string, unknown>,
@@ -378,6 +458,8 @@ export function normalizeHookInput(
 ): CanonicalHookInput {
   const harness = options.harness ?? detectHarness(raw);
   switch (harness) {
+    case "canonical":
+      return normalizeCanonical(raw, options);
     case "cursor":
       return normalizeCursor(raw, options.event);
     case "antigravity":
@@ -400,6 +482,8 @@ export function normalizeHookInput(
 /** Convert a canonical hook event name to the target harness event name. */
 export function toHarnessEventName(harness: HarnessId, event: CanonicalHookEvent): string {
   switch (harness) {
+    case "canonical":
+      return event;
     case "cursor":
     case "codex":
     case "opencode":
@@ -510,6 +594,36 @@ export function toHarnessPayload(
 ): Record<string, unknown> {
   const cwd = input.cwd ?? input.workspaceRoots?.[0];
   switch (target) {
+    case "canonical": {
+      const payload: Record<string, unknown> = {
+        harness: input.harness,
+        event: input.event,
+      };
+      if (input.conversationId !== undefined) payload.conversationId = input.conversationId;
+      if (cwd !== undefined) payload.cwd = cwd;
+      if (input.workspaceRoots !== undefined) payload.workspaceRoots = input.workspaceRoots;
+      if (input.prompt !== undefined) payload.prompt = input.prompt;
+      if (input.command !== undefined) payload.command = input.command;
+      if (input.mcpServer !== undefined) payload.mcpServer = input.mcpServer;
+      if (input.mcpTool !== undefined) payload.mcpTool = input.mcpTool;
+      if (input.toolName !== undefined) payload.toolName = input.toolName;
+      if (input.toolInput !== undefined) payload.toolInput = input.toolInput;
+      if (input.filePath !== undefined) payload.filePath = input.filePath;
+      if (input.edits !== undefined) payload.edits = input.edits;
+      if (input.output !== undefined) payload.output = input.output;
+      if (input.resultJson !== undefined) payload.resultJson = input.resultJson;
+      if (input.error !== undefined) payload.error = input.error;
+      if (input.status !== undefined) payload.status = input.status;
+      if (input.loopCount !== undefined) payload.loopCount = input.loopCount;
+      if (input.continuationActive !== undefined) {
+        payload.continuationActive = input.continuationActive;
+      }
+      if (input.terminationReason !== undefined) {
+        payload.terminationReason = input.terminationReason;
+      }
+      payload.raw = input.raw;
+      return payload;
+    }
     case "cursor":
     case "codex":
     case "opencode":
@@ -572,6 +686,14 @@ export function toHarnessPayload(
           name: "edit_file",
           args: { Path: input.filePath ?? "" },
         };
+      } else if (input.event === "preToolUse" || input.event === "postToolUse") {
+        if (input.toolName) {
+          payload.toolCall = {
+            id: "litemcp_call",
+            name: input.toolName,
+            args: input.toolInput ?? {},
+          };
+        }
       }
       if (input.loopCount !== undefined) payload.executionNum = input.loopCount;
       if (input.continuationActive !== undefined) {
@@ -598,6 +720,11 @@ export function toHarnessPayload(
       } else if (input.event === "afterFileEdit") {
         payload.tool_name = "Edit";
         payload.tool_input = { file_path: input.filePath ?? "" };
+      } else if (input.event === "preToolUse" || input.event === "postToolUse") {
+        if (input.toolName) {
+          payload.tool_name = input.toolName;
+          payload.tool_input = input.toolInput ?? {};
+        }
       }
       return payload;
     }

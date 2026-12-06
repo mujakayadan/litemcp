@@ -50,13 +50,28 @@ export function parseHarnessOutput(
     return {
       decision: "deny",
       continue: false,
-      reason: asString(raw.reason) ?? asString(raw.user_message) ?? "Hook exited with code 2.",
-      userMessage: asString(raw.user_message),
-      agentMessage: asString(raw.agent_message),
+      reason:
+        asString(raw.reason) ??
+        asString(raw.user_message) ??
+        asString(raw.userMessage) ??
+        "Hook exited with code 2.",
+      userMessage: asString(raw.user_message) ?? asString(raw.userMessage),
+      agentMessage: asString(raw.agent_message) ?? asString(raw.agentMessage),
     };
   }
 
   switch (sourceHarness) {
+    case "canonical":
+      return {
+        decision: asDecision(raw.decision),
+        continue: asBoolean(raw.continue),
+        reason: asString(raw.reason),
+        userMessage: asString(raw.userMessage),
+        agentMessage: asString(raw.agentMessage),
+        followupMessage: asString(raw.followupMessage),
+        additionalContext: asString(raw.additionalContext),
+        overwrite: asRecord(raw.overwrite),
+      };
     case "cursor":
     case "codex":
     case "opencode":
@@ -276,6 +291,19 @@ function formatClaude(event: CanonicalHookEvent, result: CanonicalHookResult): F
   }
 }
 
+function formatCanonical(result: CanonicalHookResult): FormattedHookOutput {
+  const out: Record<string, unknown> = {};
+  if (result.decision !== undefined) out.decision = result.decision;
+  if (result.continue !== undefined) out.continue = result.continue;
+  if (result.reason !== undefined) out.reason = result.reason;
+  if (result.userMessage !== undefined) out.userMessage = result.userMessage;
+  if (result.agentMessage !== undefined) out.agentMessage = result.agentMessage;
+  if (result.followupMessage !== undefined) out.followupMessage = result.followupMessage;
+  if (result.additionalContext !== undefined) out.additionalContext = result.additionalContext;
+  if (result.overwrite !== undefined) out.overwrite = result.overwrite;
+  return { stdoutJson: out, exitCode: 0 };
+}
+
 /** Format a canonical hook result for the calling harness's stdout contract. */
 export function formatHookOutput(
   targetHarness: HarnessId,
@@ -284,6 +312,8 @@ export function formatHookOutput(
   input?: CanonicalHookInput,
 ): FormattedHookOutput {
   switch (targetHarness) {
+    case "canonical":
+      return formatCanonical(result);
     case "antigravity":
       return formatAntigravity(event, result, input);
     case "cursor":

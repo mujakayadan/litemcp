@@ -1,4 +1,5 @@
 export type HarnessId =
+  | "canonical"
   | "cursor"
   | "antigravity"
   | "claude-code"
@@ -167,6 +168,26 @@ export interface CompileOptions {
   stdioEnvProxy?: boolean | undefined;
   /** Optional fallback token file path passed as `--token-file` when `stdioEnvProxy` is enabled. */
   proxyTokenFile?: string | undefined;
+}
+
+export interface CanonicalSuitePluginEntry {
+  name?: string | undefined;
+  source: string;
+}
+
+export interface CanonicalSuiteHubConfig {
+  entry: string;
+  portEnv?: string | undefined;
+  tokenFile?: string | undefined;
+}
+
+export interface CanonicalSuiteManifest {
+  name?: string | undefined;
+  version?: string | undefined;
+  description?: string | undefined;
+  owner?: AuthorInfo | undefined;
+  plugins: CanonicalSuitePluginEntry[];
+  hub?: CanonicalSuiteHubConfig | undefined;
 }
 
 export interface CompileResult {

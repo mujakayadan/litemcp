@@ -6,6 +6,13 @@ export {
   writeAntigravityDispatcher,
 } from "./adapters/antigravity.ts";
 export {
+  compileToCanonical,
+  discoverCanonicalSuitePlugins,
+  isCanonicalPluginDir,
+  readCanonicalPlugin,
+  readCanonicalSuiteManifest,
+} from "./adapters/canonical.ts";
+export {
   compileToClaudeCode,
   isClaudeCodePluginDir,
   readClaudeCodePlugin,
@@ -144,6 +151,9 @@ export type {
   CanonicalPlugin,
   CanonicalRule,
   CanonicalSkill,
+  CanonicalSuiteHubConfig,
+  CanonicalSuiteManifest,
+  CanonicalSuitePluginEntry,
   CompileOptions,
   CompileResult,
   DiagnosticWarning,

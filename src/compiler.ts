@@ -8,6 +8,12 @@ import {
   writeAntigravityDispatcher,
 } from "./adapters/antigravity.ts";
 import {
+  compileToCanonical,
+  discoverCanonicalSuitePlugins,
+  isCanonicalPluginDir,
+  readCanonicalPlugin,
+} from "./adapters/canonical.ts";
+import {
   compileToClaudeCode,
   isClaudeCodePluginDir,
   readClaudeCodePlugin,
@@ -49,6 +55,7 @@ export interface SuiteCompileResult {
 /** Detect source harness format of a plugin directory. */
 export function detectPluginHarness(pluginDir: string): HarnessId {
   const dir = resolve(pluginDir);
+  if (isCanonicalPluginDir(dir)) return "canonical";
   if (existsSync(join(dir, ".cursor-plugin", "plugin.json"))) return "cursor";
   if (isClaudeCodePluginDir(dir)) return "claude-code";
   if (isGeminiCliPluginDir(dir)) return "gemini-cli";
@@ -65,6 +72,8 @@ export function readPlugin(pluginDir: string, sourceHarness?: HarnessId): Canoni
   const dir = resolve(pluginDir);
   const harness = sourceHarness ?? detectPluginHarness(dir);
   switch (harness) {
+    case "canonical":
+      return readCanonicalPlugin(dir);
     case "cursor":
       return readCursorPlugin(dir);
     case "antigravity":
@@ -91,6 +100,19 @@ export function discoverPlugins(sourcePath: string): string[] {
   const dir = resolve(sourcePath);
   if (!existsSync(dir)) {
     throw new Error(`Source path does not exist: ${dir}`);
+  }
+
+  if (isCanonicalPluginDir(dir)) {
+    return [dir];
+  }
+
+  if (existsSync(join(dir, ".litemcp", "suite.json"))) {
+    return discoverCanonicalSuitePlugins(dir);
+  }
+
+  const canonicalSuitePlugins = discoverCanonicalSuitePlugins(dir);
+  if (canonicalSuitePlugins.length > 0) {
+    return canonicalSuitePlugins;
   }
 
   if (isCursorPluginDir(dir) || isAntigravityPluginDir(dir)) {
@@ -126,6 +148,8 @@ export function inspectPlugin(plugin: CanonicalPlugin): PluginInspection {
 /** Compile a single canonical plugin to the target harness format. */
 export function compilePlugin(plugin: CanonicalPlugin, options: CompileOptions): CompileResult {
   switch (options.target) {
+    case "canonical":
+      return compileToCanonical(plugin, options);
     case "antigravity":
       return compileToAntigravity(plugin, options);
     case "cursor":
@@ -213,6 +237,7 @@ export function compileSuite(
 function isSinglePluginInput(sourcePath: string): boolean {
   const dir = resolve(sourcePath);
   return (
+    isCanonicalPluginDir(dir) ||
     existsSync(join(dir, ".cursor-plugin", "plugin.json")) ||
     isClaudeCodePluginDir(dir) ||
     isGeminiCliPluginDir(dir) ||
