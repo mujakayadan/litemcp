@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "../frontmatter.ts";
+import type { DispatchManifest, DispatchTarget } from "../runtime/dispatch.ts";
 import type {
   CanonicalAgent,
   CanonicalHookEntry,
@@ -25,6 +26,8 @@ import {
   parseRepository,
   readJsonObject,
   readSkillsDirectory,
+  resolveCwdPath,
+  resolveRootTokens,
   writeJsonFile,
   writeSkillsDirectory,
   writeTextFile,
@@ -212,14 +215,79 @@ export function discoverCursorMarketplacePlugins(rootDir: string): string[] {
   return [];
 }
 
+function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '\\"')}"`;
+}
+
+function toBase64(value: string): string {
+  return Buffer.from(value, "utf8").toString("base64");
+}
+
+function hasShellMeta(command: string): boolean {
+  return /["'`$&|;<>()]/.test(command);
+}
+
+function formatBridgePrefix(litemcpBin: string | string[] | undefined): string[] {
+  if (Array.isArray(litemcpBin) && litemcpBin.length > 0) {
+    return litemcpBin.map((part) => shellQuote(part));
+  }
+  return [shellQuote(typeof litemcpBin === "string" && litemcpBin ? litemcpBin : "litemcp")];
+}
+
+function buildCursorHookCommand(
+  plugin: CanonicalPlugin,
+  hook: CanonicalHookEntry,
+  runtimeRoot: string,
+  litemcpBin: string | string[] | undefined,
+): string {
+  const resolvedCommand = resolveRootTokens(hook.command, runtimeRoot);
+  if (plugin.sourceHarness === "cursor") {
+    return resolvedCommand;
+  }
+
+  const mcpNames = plugin.mcpServers.map((s) => s.name);
+  const bridgeFlags = [
+    ...formatBridgePrefix(litemcpBin),
+    "hook",
+    "--from",
+    "cursor",
+    "--to",
+    plugin.sourceHarness,
+    "--event",
+    hook.event,
+    "--plugin-root",
+    shellQuote(runtimeRoot),
+  ];
+
+  if (mcpNames.length > 0 && (hook.event === "beforeMcp" || hook.event === "afterMcp")) {
+    bridgeFlags.push("--mcp-servers", shellQuote(mcpNames.join(",")));
+  }
+  if (hook.commandMatcher) {
+    // Base64 avoids backslash and regex-metacharacter mangling across cmd /c and sh -c.
+    bridgeFlags.push("--match-command-b64", toBase64(hook.commandMatcher));
+  }
+  if (hook.failClosed) {
+    bridgeFlags.push("--fail-closed");
+  }
+  if (hasShellMeta(resolvedCommand)) {
+    bridgeFlags.push("--cmd-b64", toBase64(resolvedCommand));
+  } else {
+    bridgeFlags.push("--", resolvedCommand);
+  }
+  return bridgeFlags.join(" ");
+}
+
 /** Compile a canonical plugin into a Cursor plugin directory. */
 export function compileToCursor(plugin: CanonicalPlugin, options: CompileOptions): CompileResult {
   const outDir = resolve(options.outDir);
+  const runtimeMode = options.runtime ?? "copy";
+  const runtimeRoot = runtimeMode === "copy" ? outDir : plugin.sourceDir;
   const filesWritten: string[] = [];
   const warnings: DiagnosticWarning[] = [];
   ensureDir(outDir);
 
-  if ((options.runtime ?? "copy") === "copy" && plugin.sourceDir !== outDir) {
+  if (runtimeMode === "copy" && plugin.sourceDir !== outDir) {
     filesWritten.push(...copyPluginRuntime(plugin.sourceDir, outDir));
   }
 
@@ -230,6 +298,9 @@ export function compileToCursor(plugin: CanonicalPlugin, options: CompileOptions
   if (plugin.author) manifest.author = plugin.author;
   if (plugin.license) manifest.license = plugin.license;
   if (plugin.keywords) manifest.keywords = plugin.keywords;
+  if (plugin.homepage) manifest.homepage = plugin.homepage;
+  if (plugin.repository) manifest.repository = plugin.repository;
+  if (plugin.disabled !== undefined) manifest.disabled = plugin.disabled;
   const manifestPath = join(outDir, ".cursor-plugin", "plugin.json");
   writeJsonFile(manifestPath, manifest);
   filesWritten.push(manifestPath);
@@ -238,10 +309,14 @@ export function compileToCursor(plugin: CanonicalPlugin, options: CompileOptions
     const mcpServers: Record<string, Record<string, unknown>> = {};
     for (const server of plugin.mcpServers) {
       const out: Record<string, unknown> = {};
-      if (server.command) out.command = server.command;
-      if (server.args) out.args = server.args;
-      if (server.env) out.env = server.env;
-      if (server.cwd) out.cwd = server.cwd;
+      if (server.command) out.command = resolveRootTokens(server.command, runtimeRoot);
+      if (server.args) out.args = server.args.map((arg) => resolveRootTokens(arg, runtimeRoot));
+      if (server.env) {
+        out.env = Object.fromEntries(
+          Object.entries(server.env).map(([k, v]) => [k, resolveRootTokens(v, runtimeRoot)]),
+        );
+      }
+      if (server.cwd) out.cwd = resolveCwdPath(server.cwd, runtimeRoot);
       if (server.url) out.url = server.url;
       if (server.headers) out.headers = server.headers;
       if (server.disabled !== undefined) out.disabled = server.disabled;
@@ -252,17 +327,11 @@ export function compileToCursor(plugin: CanonicalPlugin, options: CompileOptions
     filesWritten.push(mcpPath);
   }
 
-  if (plugin.hooks.length > 0) {
+  if (!options.skipHooks && plugin.hooks.length > 0) {
     const hooksMap: Record<string, Array<Record<string, unknown>>> = {};
-    const litemcpBin = Array.isArray(options.litemcpBin)
-      ? options.litemcpBin.join(" ")
-      : (options.litemcpBin ?? "litemcp");
     for (const hook of plugin.hooks) {
       const eventName = CANONICAL_TO_CURSOR_EVENT[hook.event];
-      const command =
-        plugin.sourceHarness === "cursor"
-          ? hook.command
-          : `${litemcpBin} hook --from cursor --to ${plugin.sourceHarness} --event ${hook.event} -- ${hook.command}`;
+      const command = buildCursorHookCommand(plugin, hook, runtimeRoot, options.litemcpBin);
       const list = hooksMap[eventName] ?? [];
       list.push({
         command,
@@ -304,6 +373,7 @@ export function compileToCursor(plugin: CanonicalPlugin, options: CompileOptions
           description: agent.description,
           model: agent.model ?? "inherit",
           readonly: agent.readonly,
+          tools: agent.tools && agent.tools.length > 0 ? agent.tools : undefined,
         },
         agent.prompt,
       ),
@@ -318,4 +388,98 @@ export function compileToCursor(plugin: CanonicalPlugin, options: CompileOptions
     filesWritten,
     warnings,
   };
+}
+
+function splitTargetCommand(command: string): string[] {
+  if (hasShellMeta(command)) return [command];
+  return command.trim().split(/\s+/).filter(Boolean);
+}
+
+/** Collect multiplexed DispatchTargets from compiled plugins targeting Cursor. */
+export function buildCursorDispatchTargets(
+  plugins: Array<{ plugin: CanonicalPlugin; outDir: string }>,
+  runtimeMode: "copy" | "reference",
+): DispatchTarget[] {
+  const targets: DispatchTarget[] = [];
+  for (const { plugin, outDir } of plugins) {
+    const runtimeRoot = runtimeMode === "copy" ? outDir : plugin.sourceDir;
+    const mcpNames = plugin.mcpServers.map((s) => s.name);
+    for (const hook of plugin.hooks) {
+      targets.push({
+        pluginName: plugin.name,
+        from: "cursor",
+        to: plugin.sourceHarness,
+        event: hook.event,
+        pluginRoot: runtimeRoot,
+        command: splitTargetCommand(resolveRootTokens(hook.command, runtimeRoot)),
+        ...(hook.commandMatcher ? { commandMatcher: hook.commandMatcher } : {}),
+        ...(mcpNames.length > 0 && (hook.event === "beforeMcp" || hook.event === "afterMcp")
+          ? { mcpServerHints: mcpNames }
+          : {}),
+        ...(hook.failClosed !== undefined ? { failClosed: hook.failClosed } : {}),
+        ...(hook.timeoutSec !== undefined ? { timeoutMs: hook.timeoutSec * 1000 } : {}),
+      });
+    }
+  }
+  return targets;
+}
+
+/** Emit a single-process `_litemcp-dispatcher` Cursor plugin and `.litemcp-hooks.json` manifest. */
+export function writeCursorDispatcher(
+  outDir: string,
+  targets: DispatchTarget[],
+  litemcpBin: string | string[] | undefined,
+): string[] {
+  const resolvedOut = resolve(outDir);
+  const manifestPath = join(resolvedOut, ".litemcp-hooks.json");
+  const manifest: DispatchManifest = {
+    version: 1,
+    from: "cursor",
+    targets,
+  };
+  writeJsonFile(manifestPath, manifest);
+
+  const dispatcherDir = join(resolvedOut, "_litemcp-dispatcher");
+  const pluginJsonPath = join(dispatcherDir, ".cursor-plugin", "plugin.json");
+  writeJsonFile(pluginJsonPath, {
+    name: "_litemcp-dispatcher",
+    displayName: "litemcp Hook Dispatcher",
+    version: "1.0.0",
+    description: "Single-process multiplexed hook dispatcher generated by litemcp.",
+  });
+
+  const dispatchCmd = [
+    ...formatBridgePrefix(litemcpBin),
+    "dispatch",
+    "--manifest",
+    shellQuote(manifestPath),
+  ].join(" ");
+
+  const byCursorEvent = new Map<string, DispatchTarget[]>();
+  for (const target of targets) {
+    const eventName = CANONICAL_TO_CURSOR_EVENT[target.event];
+    const list = byCursorEvent.get(eventName) ?? [];
+    list.push(target);
+    byCursorEvent.set(eventName, list);
+  }
+
+  const hooksMap: Record<string, Array<Record<string, unknown>>> = {};
+  for (const [eventName, eventTargets] of byCursorEvent.entries()) {
+    const maxTimeoutSec = eventTargets.reduce(
+      (max, t) => Math.max(max, Math.ceil((t.timeoutMs ?? 10_000) / 1000)),
+      10,
+    );
+    const hasFailClosed = eventTargets.some((t) => t.failClosed === true);
+    hooksMap[eventName] = [
+      {
+        command: dispatchCmd,
+        timeout: maxTimeoutSec,
+        ...(hasFailClosed ? { failClosed: true } : {}),
+      },
+    ];
+  }
+
+  const hooksJsonPath = join(dispatcherDir, "hooks", "hooks.json");
+  writeJsonFile(hooksJsonPath, { version: 1, hooks: hooksMap });
+  return [manifestPath, pluginJsonPath, hooksJsonPath];
 }

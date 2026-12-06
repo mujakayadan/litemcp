@@ -136,12 +136,19 @@ function isConnectionError(err: unknown): boolean {
   ) {
     return true;
   }
+  if (err.cause && typeof err.cause === "object" && "errors" in err.cause) {
+    const nested = (err.cause as { errors?: unknown }).errors;
+    if (Array.isArray(nested) && nested.some((item) => isConnectionError(item))) {
+      return true;
+    }
+  }
   return /fetch failed|ECONNREFUSED/i.test(err.message);
 }
 
 async function probeHealth(healthUrl: string, fetchImpl: typeof fetch): Promise<boolean> {
   try {
     const res = await fetchImpl(healthUrl, { signal: AbortSignal.timeout(400) });
+    void res.body?.cancel().catch(() => {});
     return res.ok;
   } catch {
     return false;
@@ -151,28 +158,38 @@ async function probeHealth(healthUrl: string, fetchImpl: typeof fetch): Promise<
 function spawnDetachedDaemon(
   autostart: string | string[],
   env: Record<string, string | undefined>,
-): void {
+): { getFailure: () => string | undefined } {
   const spawnEnv = env as NodeJS.ProcessEnv;
-  if (Array.isArray(autostart)) {
-    const [cmd, ...args] = autostart;
-    if (!cmd) throw new Error("Empty autostart command array");
-    const child = spawn(cmd, args, {
-      detached: true,
-      stdio: "ignore",
-      env: spawnEnv,
-      windowsHide: true,
-    });
-    child.unref();
-    return;
-  }
-  const child = spawn(autostart, {
-    detached: true,
-    stdio: "ignore",
-    shell: true,
-    env: spawnEnv,
-    windowsHide: true,
+  let failure: string | undefined;
+  const child = Array.isArray(autostart)
+    ? (() => {
+        const [cmd, ...args] = autostart;
+        if (!cmd) throw new Error("Empty autostart command array");
+        return spawn(cmd, args, {
+          detached: true,
+          stdio: "ignore",
+          env: spawnEnv,
+          windowsHide: true,
+        });
+      })()
+    : spawn(autostart, {
+        detached: true,
+        stdio: "ignore",
+        shell: true,
+        env: spawnEnv,
+        windowsHide: true,
+      });
+
+  child.on("error", (err) => {
+    failure = `Failed to spawn autostart daemon: ${err.message}`;
+  });
+  child.on("exit", (code) => {
+    if (code !== null && code !== 0 && !failure) {
+      failure = `Autostart daemon exited with code ${code}`;
+    }
   });
   child.unref();
+  return { getFailure: () => failure };
 }
 
 /** Ensure the target HTTP daemon is reachable, spawning `--autostart` once if needed. */
@@ -190,11 +207,18 @@ export async function ensureDaemonReady(
   state.autostartPromise = (async () => {
     if (await probeHealth(healthUrl, fetchImpl)) return;
     log.info("Starting local HTTP MCP daemon via --autostart", { healthUrl });
-    spawnDetachedDaemon(options.autostart as string | string[], options.env ?? process.env);
+    const monitor = spawnDetachedDaemon(
+      options.autostart as string | string[],
+      options.env ?? process.env,
+    );
 
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (await probeHealth(healthUrl, fetchImpl)) return;
+      const failure = monitor.getFailure();
+      if (failure) {
+        throw new Error(`${failure} before ${healthUrl} became healthy`);
+      }
       await new Promise((resolve) => setTimeout(resolve, HEALTH_POLL_INTERVAL_MS));
     }
     throw new Error(`Auto-started MCP daemon failed /health readiness within ${timeoutMs}ms`);

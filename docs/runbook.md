@@ -11,13 +11,15 @@
 
 Changes follow one-way GitOps branching (`mujakayadan/<type>/<name>` -> `dev` via squash merge, then `dev` -> `main` promotion PR; `.github/workflows/release.yml` tags `vX.Y.Z` directly on `main` with no reverse sync PRs). CI (`verify` on `ubuntu-latest` and `windows-latest`) runs `pnpm run check` and `pnpm run build` on every push and pull request.
 
-Local workstation bundle update (example):
+Local workstation bundle update (from canonical `.litemcp/suite.json` source such as `tickit`):
 
 ```sh
 pnpm run check
 pnpm run build
-node ./src/cli.ts compile ~/code/cursor-ops-plugins --to antigravity --out ~/.gemini/config/plugins --bridge-self --multiplex --stdio-env-proxy
-node ./src/cli.ts doctor --dir ~/.gemini/config/plugins
+node ./src/cli.ts compile ~/code/tickit --to antigravity --out ~/.gemini/config/plugins --bridge-self --multiplex --stdio-env-proxy --token-file ~/.litemcp/serve.token
+node ./src/cli.ts compile ~/code/tickit --to cursor --out ~/.cursor/plugins/local --bridge-self --multiplex
+node ./src/cli.ts serve --config ~/code/tickit --token-file ~/.litemcp/serve.token
+node ./src/cli.ts doctor --dir ~/.gemini/config/plugins --probe-url http://127.0.0.1:47821/health
 ```
 
 Verify output shows exit code `0`, `dist/` compiles cleanly, and `litemcp doctor` reports `ok: true` with zero broken dispatch paths or missing token sources.
