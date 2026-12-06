@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { join } from "node:path";
 import { createLogger } from "../logger.ts";
 import type {
   CanonicalHookEvent,
@@ -174,6 +175,14 @@ export async function runUniversalHook(
   }
 }
 
+function substitutePluginRoot(token: string, pluginRoot: string | undefined): string {
+  if (!pluginRoot) return token;
+  return token.replace(
+    /\$\{(?:CURSOR_PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT|PLUGIN_ROOT)\}(?:[\\/]([^\s"']*))?/g,
+    (_match, rel: string | undefined) => (rel ? join(pluginRoot, rel) : pluginRoot),
+  );
+}
+
 /** Evaluate a single bridged hook target and return both normalized input and canonical result. */
 export async function evaluateBridgeTarget(
   rawInput: Record<string, unknown>,
@@ -213,10 +222,11 @@ export async function evaluateBridgeTarget(
   const childPayload = toHarnessPayload(options.to, input);
   const childCwd = options.cwd ?? pluginRoot;
   const timeoutMs = options.timeoutMs ?? 10_000;
+  const resolvedCommand = options.command.map((token) => substitutePluginRoot(token, pluginRoot));
 
   try {
     const childResult = await runChildHook(
-      options.command,
+      resolvedCommand,
       JSON.stringify(childPayload),
       childEnv,
       childCwd,
@@ -229,6 +239,23 @@ export async function evaluateBridgeTarget(
 
     const parsedOutput = parseJsonObject(childResult.stdout);
     const canonicalResult = parseHarnessOutput(options.to, parsedOutput, childResult.exitCode);
+    if (
+      childResult.exitCode !== 0 &&
+      childResult.exitCode !== 2 &&
+      canonicalResult.decision === undefined &&
+      canonicalResult.continue === undefined &&
+      options.failClosed &&
+      isBlockingEvent(input.event)
+    ) {
+      return {
+        input,
+        result: {
+          decision: "deny",
+          continue: false,
+          reason: `Hook bridge failed closed: child exited with code ${childResult.exitCode}`,
+        },
+      };
+    }
     return { input, result: canonicalResult };
   } catch (err) {
     const error = err as Error;

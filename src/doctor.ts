@@ -1,9 +1,10 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import type { DispatchManifest } from "./runtime/dispatch.ts";
 import { expandHomePath } from "./runtime/proxy.ts";
 
 export type DoctorStatus = "pass" | "warn" | "fail";
+export type CompiledPluginLayout = "antigravity" | "cursor";
 
 export interface DoctorCheck {
   id: string;
@@ -30,6 +31,17 @@ export interface DoctorOptions {
   nodeVersion?: string | undefined;
 }
 
+interface TokenRequirement {
+  tokenEnv?: string | undefined;
+  tokenFiles: Set<string>;
+}
+
+interface CompiledPluginTarget {
+  name: string;
+  dir: string;
+  layout: CompiledPluginLayout;
+}
+
 function readJsonStrict(filePath: string): Record<string, unknown> {
   const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -46,6 +58,15 @@ function extractFlagValues(args: unknown[], flag: string): string[] {
     }
   }
   return values;
+}
+
+function extractEnvPlaceholders(value: string): string[] {
+  const names: string[] = [];
+  const regex = /\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
+  for (const match of value.matchAll(regex)) {
+    if (match[1]) names.push(match[1]);
+  }
+  return names;
 }
 
 function looksLikeScriptPath(token: string): boolean {
@@ -87,6 +108,240 @@ function isLoopbackOrigin(rawUrl: string): string | undefined {
   return undefined;
 }
 
+function detectCompiledLayout(pluginDir: string): CompiledPluginLayout | undefined {
+  const hasCursorManifest = existsSync(join(pluginDir, ".cursor-plugin", "plugin.json"));
+  const hasCursorFiles =
+    hasCursorManifest ||
+    existsSync(join(pluginDir, "mcp.json")) ||
+    existsSync(join(pluginDir, "hooks", "hooks.json"));
+  const hasAntigravityFiles =
+    existsSync(join(pluginDir, "plugin.json")) ||
+    existsSync(join(pluginDir, "mcp_config.json")) ||
+    existsSync(join(pluginDir, "hooks.json"));
+
+  if (hasCursorManifest) return "cursor";
+  if (hasAntigravityFiles) return "antigravity";
+  if (hasCursorFiles) return "cursor";
+  return undefined;
+}
+
+function addEnvRequirement(tokenRequirements: Map<string, TokenRequirement>, envVar: string): void {
+  const key = `env:${envVar}`;
+  if (!tokenRequirements.has(key)) {
+    tokenRequirements.set(key, { tokenEnv: envVar, tokenFiles: new Set<string>() });
+  }
+}
+
+function collectRecordEnvRequirements(
+  rawRecord: unknown,
+  tokenRequirements: Map<string, TokenRequirement>,
+): void {
+  if (!rawRecord || typeof rawRecord !== "object" || Array.isArray(rawRecord)) return;
+  for (const val of Object.values(rawRecord as Record<string, unknown>)) {
+    if (typeof val !== "string") continue;
+    for (const envVar of extractEnvPlaceholders(val)) {
+      addEnvRequirement(tokenRequirements, envVar);
+    }
+  }
+}
+
+function inspectMcpConfigFile(
+  mcpPath: string,
+  pluginName: string,
+  layout: CompiledPluginLayout,
+  checks: DoctorCheck[],
+  variablePlugins: string[],
+  discoveredProbes: Set<string>,
+  tokenRequirements: Map<string, TokenRequirement>,
+): void {
+  const fileLabel = layout === "cursor" ? "mcp.json" : "mcp_config.json";
+  try {
+    const doc = readJsonStrict(mcpPath);
+    const servers = doc.mcpServers;
+    if (servers === undefined) return;
+    if (!servers || typeof servers !== "object" || Array.isArray(servers)) {
+      throw new Error("Expected `mcpServers` object");
+    }
+    for (const rawServer of Object.values(servers as Record<string, unknown>)) {
+      if (!rawServer || typeof rawServer !== "object" || Array.isArray(rawServer)) {
+        continue;
+      }
+      const server = rawServer as Record<string, unknown>;
+      if (
+        layout === "antigravity" &&
+        Array.isArray(server.variables) &&
+        server.variables.length > 0
+      ) {
+        variablePlugins.push(pluginName);
+      }
+      if (typeof server.url === "string") {
+        const health = isLoopbackOrigin(server.url);
+        if (health) discoveredProbes.add(health);
+      }
+      collectRecordEnvRequirements(server.headers, tokenRequirements);
+      collectRecordEnvRequirements(server.env, tokenRequirements);
+
+      if (Array.isArray(server.args) && server.args.includes("mcp-proxy")) {
+        const urls = extractFlagValues(server.args, "--url");
+        for (const u of urls) {
+          const health = isLoopbackOrigin(u);
+          if (health) discoveredProbes.add(health);
+        }
+        const tokenEnv = extractFlagValues(server.args, "--token-env")[0];
+        const tokenFiles = extractFlagValues(server.args, "--token-file");
+        if (tokenEnv || tokenFiles.length > 0) {
+          const key = `proxy:${tokenEnv ?? ""}|${tokenFiles.join(",")}`;
+          const req = tokenRequirements.get(key) ?? {
+            tokenEnv,
+            tokenFiles: new Set<string>(),
+          };
+          for (const tf of tokenFiles) req.tokenFiles.add(tf);
+          tokenRequirements.set(key, req);
+        }
+        for (const mapping of extractFlagValues(server.args, "--header-env")) {
+          const eq = mapping.indexOf("=");
+          const envVar = eq > 0 ? mapping.slice(eq + 1).trim() : "";
+          if (envVar) addEnvRequirement(tokenRequirements, envVar);
+        }
+      }
+    }
+  } catch (err) {
+    checks.push({
+      id: `plugin:${pluginName}:mcp`,
+      status: "fail",
+      message: `Invalid ${fileLabel} in ${pluginName}: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+}
+
+function inspectCompiledPlugin(
+  target: CompiledPluginTarget,
+  checks: DoctorCheck[],
+  variablePlugins: string[],
+  discoveredProbes: Set<string>,
+  tokenRequirements: Map<string, TokenRequirement>,
+): void {
+  const manifestPath =
+    target.layout === "cursor"
+      ? join(target.dir, ".cursor-plugin", "plugin.json")
+      : join(target.dir, "plugin.json");
+  const manifestLabel = target.layout === "cursor" ? ".cursor-plugin/plugin.json" : "plugin.json";
+
+  if (existsSync(manifestPath)) {
+    try {
+      readJsonStrict(manifestPath);
+    } catch (err) {
+      checks.push({
+        id: `plugin:${target.name}:manifest`,
+        status: "fail",
+        message: `Invalid ${manifestLabel} in ${target.name}: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }
+
+  const hooksPath =
+    target.layout === "cursor"
+      ? join(target.dir, "hooks", "hooks.json")
+      : join(target.dir, "hooks.json");
+  const hooksLabel = target.layout === "cursor" ? "hooks/hooks.json" : "hooks.json";
+
+  if (existsSync(hooksPath)) {
+    try {
+      const hooksDoc = readJsonStrict(hooksPath);
+      if (
+        target.layout === "cursor" &&
+        hooksDoc.hooks !== undefined &&
+        (!hooksDoc.hooks || typeof hooksDoc.hooks !== "object" || Array.isArray(hooksDoc.hooks))
+      ) {
+        throw new Error("Expected `hooks` object");
+      }
+    } catch (err) {
+      checks.push({
+        id: `plugin:${target.name}:hooks`,
+        status: "fail",
+        message: `Invalid ${hooksLabel} in ${target.name}: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }
+
+  const mcpPath =
+    target.layout === "cursor" ? join(target.dir, "mcp.json") : join(target.dir, "mcp_config.json");
+  if (existsSync(mcpPath)) {
+    inspectMcpConfigFile(
+      mcpPath,
+      target.name,
+      target.layout,
+      checks,
+      variablePlugins,
+      discoveredProbes,
+      tokenRequirements,
+    );
+  }
+}
+
+function validateDispatcherManifest(rootDir: string, checks: DoctorCheck[]): void {
+  const manifestPath = join(rootDir, ".litemcp-hooks.json");
+  if (!existsSync(manifestPath)) return;
+
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Partial<DispatchManifest>;
+    if (manifest.version !== 1 || !Array.isArray(manifest.targets)) {
+      throw new Error("Expected version=1 and targets array");
+    }
+
+    const dispatcherDir = join(rootDir, "_litemcp-dispatcher");
+    const isCursorDispatcher = manifest.from === "cursor";
+    const dispatcherHooks = isCursorDispatcher
+      ? join(dispatcherDir, "hooks", "hooks.json")
+      : join(dispatcherDir, "hooks.json");
+    const dispatcherManifest = isCursorDispatcher
+      ? join(dispatcherDir, ".cursor-plugin", "plugin.json")
+      : join(dispatcherDir, "plugin.json");
+
+    if (!existsSync(dispatcherHooks) || (isCursorDispatcher && !existsSync(dispatcherManifest))) {
+      checks.push({
+        id: "dispatch:plugin",
+        status: "fail",
+        message: `Found .litemcp-hooks.json (${manifest.from ?? "antigravity"}) but missing dispatcher files in ${dispatcherDir}.`,
+        remediation: isCursorDispatcher
+          ? "Re-run `litemcp compile ... --to cursor --multiplex`."
+          : "Re-run `litemcp compile ... --multiplex`.",
+      });
+      return;
+    }
+
+    const missingTargets: string[] = [];
+    for (const target of manifest.targets) {
+      const missing = checkScriptExists(target.command, target.pluginRoot);
+      if (missing) {
+        missingTargets.push(`${target.pluginName} -> ${missing}`);
+      }
+    }
+
+    if (missingTargets.length > 0) {
+      checks.push({
+        id: "dispatch:targets",
+        status: "fail",
+        message: `Dispatcher references missing script path(s): ${missingTargets.join("; ")}`,
+        remediation: "Re-run `litemcp compile ... --multiplex` against current sources.",
+      });
+    } else {
+      checks.push({
+        id: "dispatch:targets",
+        status: "pass",
+        message: `Dispatcher manifest verified (${manifest.targets.length} target(s), all scripts present).`,
+      });
+    }
+  } catch (err) {
+    checks.push({
+      id: "dispatch:manifest",
+      status: "fail",
+      message: `Invalid .litemcp-hooks.json: ${err instanceof Error ? err.message : String(err)}`,
+      remediation: "Re-run `litemcp compile ... --multiplex`.",
+    });
+  }
+}
+
 /** Validate runtime version, compiled plugin bundles, dispatch manifests, tokens, and `/health` probes. */
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
@@ -112,10 +367,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
 
   const discoveredProbes = new Set<string>();
   const variablePlugins: string[] = [];
-  const tokenRequirements = new Map<
-    string,
-    { tokenEnv?: string | undefined; tokenFiles: Set<string> }
-  >();
+  const tokenRequirements = new Map<string, TokenRequirement>();
 
   if (options.dir) {
     const rootDir = resolve(expandHomePath(options.dir));
@@ -152,94 +404,41 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         }
       }
 
-      const entries = readdirSync(rootDir, { withFileTypes: true }).filter((e) => e.isDirectory());
-      let pluginCount = 0;
-      for (const entry of entries) {
-        const pDir = join(rootDir, entry.name);
-        const pluginJson = join(pDir, "plugin.json");
-        const mcpConfigJson = join(pDir, "mcp_config.json");
-        const hooksJson = join(pDir, "hooks.json");
-
-        if (!existsSync(pluginJson) && !existsSync(mcpConfigJson) && !existsSync(hooksJson)) {
-          continue;
-        }
-        pluginCount += 1;
-
-        if (existsSync(pluginJson)) {
-          try {
-            readJsonStrict(pluginJson);
-          } catch (err) {
-            checks.push({
-              id: `plugin:${entry.name}:manifest`,
-              status: "fail",
-              message: `Invalid plugin.json in ${entry.name}: ${err instanceof Error ? err.message : String(err)}`,
-            });
-          }
-        }
-
-        if (existsSync(hooksJson)) {
-          try {
-            readJsonStrict(hooksJson);
-          } catch (err) {
-            checks.push({
-              id: `plugin:${entry.name}:hooks`,
-              status: "fail",
-              message: `Invalid hooks.json in ${entry.name}: ${err instanceof Error ? err.message : String(err)}`,
-            });
-          }
-        }
-
-        if (existsSync(mcpConfigJson)) {
-          try {
-            const doc = readJsonStrict(mcpConfigJson);
-            const servers = doc.mcpServers;
-            if (servers && typeof servers === "object" && !Array.isArray(servers)) {
-              for (const rawServer of Object.values(servers as Record<string, unknown>)) {
-                if (!rawServer || typeof rawServer !== "object" || Array.isArray(rawServer)) {
-                  continue;
-                }
-                const server = rawServer as Record<string, unknown>;
-                if (Array.isArray(server.variables) && server.variables.length > 0) {
-                  variablePlugins.push(entry.name);
-                }
-                if (typeof server.url === "string") {
-                  const health = isLoopbackOrigin(server.url);
-                  if (health) discoveredProbes.add(health);
-                }
-                if (Array.isArray(server.args) && server.args.includes("mcp-proxy")) {
-                  const urls = extractFlagValues(server.args, "--url");
-                  for (const u of urls) {
-                    const health = isLoopbackOrigin(u);
-                    if (health) discoveredProbes.add(health);
-                  }
-                  const tokenEnv = extractFlagValues(server.args, "--token-env")[0];
-                  const tokenFiles = extractFlagValues(server.args, "--token-file");
-                  if (tokenEnv || tokenFiles.length > 0) {
-                    const key = `${tokenEnv ?? ""}|${tokenFiles.join(",")}`;
-                    const req = tokenRequirements.get(key) ?? {
-                      tokenEnv,
-                      tokenFiles: new Set<string>(),
-                    };
-                    for (const tf of tokenFiles) req.tokenFiles.add(tf);
-                    tokenRequirements.set(key, req);
-                  }
-                }
-              }
-            }
-          } catch (err) {
-            checks.push({
-              id: `plugin:${entry.name}:mcp`,
-              status: "fail",
-              message: `Invalid mcp_config.json in ${entry.name}: ${err instanceof Error ? err.message : String(err)}`,
-            });
+      const targets: CompiledPluginTarget[] = [];
+      const rootLayout = detectCompiledLayout(rootDir);
+      if (rootLayout) {
+        targets.push({ name: basename(rootDir), dir: rootDir, layout: rootLayout });
+      } else {
+        for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          const pDir = join(rootDir, entry.name);
+          const layout = detectCompiledLayout(pDir);
+          if (layout) {
+            targets.push({ name: entry.name, dir: pDir, layout });
           }
         }
       }
 
+      let antigravityCount = 0;
+      let cursorCount = 0;
+      for (const target of targets) {
+        if (target.layout === "antigravity") antigravityCount += 1;
+        else cursorCount += 1;
+        inspectCompiledPlugin(target, checks, variablePlugins, discoveredProbes, tokenRequirements);
+      }
+
+      const pluginCount = targets.length;
+      const layoutSummary: string[] = [];
+      if (antigravityCount > 0) layoutSummary.push(`${antigravityCount} antigravity`);
+      if (cursorCount > 0) layoutSummary.push(`${cursorCount} cursor`);
+
       checks.push({
         id: "bundles:plugins",
         status: pluginCount > 0 ? "pass" : "warn",
-        message: `Inspected ${pluginCount} compiled plugin directory(s).`,
+        message:
+          pluginCount > 0
+            ? `Inspected ${pluginCount} compiled plugin directory(s) (${layoutSummary.join(", ")}).`
+            : "Inspected 0 compiled plugin directory(s).",
         ...(pluginCount === 0
           ? { remediation: "Confirm --dir points to the compiled plugins root directory." }
           : {}),
@@ -254,7 +453,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           remediation:
             "Recompile with --stdio-env-proxy (and optional --token-file) to eliminate manual variable entry.",
         });
-      } else if (pluginCount > 0) {
+      } else if (antigravityCount > 0) {
         checks.push({
           id: "antigravity:variables",
           status: "pass",
@@ -284,55 +483,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         }
       }
 
-      const manifestPath = join(rootDir, ".litemcp-hooks.json");
-      if (existsSync(manifestPath)) {
-        try {
-          const manifest = JSON.parse(
-            readFileSync(manifestPath, "utf8"),
-          ) as Partial<DispatchManifest>;
-          if (manifest.version !== 1 || !Array.isArray(manifest.targets)) {
-            throw new Error("Expected version=1 and targets array");
-          }
-          const dispatcherHooks = join(rootDir, "_litemcp-dispatcher", "hooks.json");
-          if (!existsSync(dispatcherHooks)) {
-            checks.push({
-              id: "dispatch:plugin",
-              status: "fail",
-              message: `Found .litemcp-hooks.json but missing ${dispatcherHooks}.`,
-              remediation: "Re-run `litemcp compile ... --multiplex`.",
-            });
-          } else {
-            const missingTargets: string[] = [];
-            for (const target of manifest.targets) {
-              const missing = checkScriptExists(target.command, target.pluginRoot);
-              if (missing) {
-                missingTargets.push(`${target.pluginName} -> ${missing}`);
-              }
-            }
-            if (missingTargets.length > 0) {
-              checks.push({
-                id: "dispatch:targets",
-                status: "fail",
-                message: `Dispatcher references missing script path(s): ${missingTargets.join("; ")}`,
-                remediation: "Re-run `litemcp compile ... --multiplex` against current sources.",
-              });
-            } else {
-              checks.push({
-                id: "dispatch:targets",
-                status: "pass",
-                message: `Dispatcher manifest verified (${manifest.targets.length} target(s), all scripts present).`,
-              });
-            }
-          }
-        } catch (err) {
-          checks.push({
-            id: "dispatch:manifest",
-            status: "fail",
-            message: `Invalid .litemcp-hooks.json: ${err instanceof Error ? err.message : String(err)}`,
-            remediation: "Re-run `litemcp compile ... --multiplex`.",
-          });
-        }
-      }
+      validateDispatcherManifest(rootDir, checks);
     }
   }
 
@@ -361,7 +512,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           status: explicitProbes.has(probeUrl) ? "fail" : "warn",
           message: `HTTP endpoint unreachable at ${probeUrl}.`,
           remediation:
-            "Start the canonical HTTP MCP hub (`litemcp serve` or `ops serve`), or configure `--autostart` on mcp-proxy.",
+            "Start the canonical HTTP MCP hub (`litemcp serve`), or configure `--autostart` on mcp-proxy.",
         };
       }
     }),

@@ -6,6 +6,13 @@ export {
   writeAntigravityDispatcher,
 } from "./adapters/antigravity.ts";
 export {
+  compileToCanonical,
+  discoverCanonicalSuitePlugins,
+  isCanonicalPluginDir,
+  readCanonicalPlugin,
+  readCanonicalSuiteManifest,
+} from "./adapters/canonical.ts";
+export {
   compileToClaudeCode,
   isClaudeCodePluginDir,
   readClaudeCodePlugin,
@@ -22,10 +29,12 @@ export {
   readCopilotPlugin,
 } from "./adapters/copilot.ts";
 export {
+  buildCursorDispatchTargets,
   compileToCursor,
   discoverCursorMarketplacePlugins,
   isCursorPluginDir,
   readCursorPlugin,
+  writeCursorDispatcher,
 } from "./adapters/cursor.ts";
 export {
   compileToGeminiCli,
@@ -144,6 +153,9 @@ export type {
   CanonicalPlugin,
   CanonicalRule,
   CanonicalSkill,
+  CanonicalSuiteHubConfig,
+  CanonicalSuiteManifest,
+  CanonicalSuitePluginEntry,
   CompileOptions,
   CompileResult,
   DiagnosticWarning,

@@ -8,6 +8,12 @@ import {
   writeAntigravityDispatcher,
 } from "./adapters/antigravity.ts";
 import {
+  compileToCanonical,
+  discoverCanonicalSuitePlugins,
+  isCanonicalPluginDir,
+  readCanonicalPlugin,
+} from "./adapters/canonical.ts";
+import {
   compileToClaudeCode,
   isClaudeCodePluginDir,
   readClaudeCodePlugin,
@@ -15,10 +21,12 @@ import {
 import { compileToCodex, isCodexPluginDir, readCodexPlugin } from "./adapters/codex.ts";
 import { compileToCopilot, isCopilotPluginDir, readCopilotPlugin } from "./adapters/copilot.ts";
 import {
+  buildCursorDispatchTargets,
   compileToCursor,
   discoverCursorMarketplacePlugins,
   isCursorPluginDir,
   readCursorPlugin,
+  writeCursorDispatcher,
 } from "./adapters/cursor.ts";
 import {
   compileToGeminiCli,
@@ -49,6 +57,7 @@ export interface SuiteCompileResult {
 /** Detect source harness format of a plugin directory. */
 export function detectPluginHarness(pluginDir: string): HarnessId {
   const dir = resolve(pluginDir);
+  if (isCanonicalPluginDir(dir)) return "canonical";
   if (existsSync(join(dir, ".cursor-plugin", "plugin.json"))) return "cursor";
   if (isClaudeCodePluginDir(dir)) return "claude-code";
   if (isGeminiCliPluginDir(dir)) return "gemini-cli";
@@ -65,6 +74,8 @@ export function readPlugin(pluginDir: string, sourceHarness?: HarnessId): Canoni
   const dir = resolve(pluginDir);
   const harness = sourceHarness ?? detectPluginHarness(dir);
   switch (harness) {
+    case "canonical":
+      return readCanonicalPlugin(dir);
     case "cursor":
       return readCursorPlugin(dir);
     case "antigravity":
@@ -91,6 +102,19 @@ export function discoverPlugins(sourcePath: string): string[] {
   const dir = resolve(sourcePath);
   if (!existsSync(dir)) {
     throw new Error(`Source path does not exist: ${dir}`);
+  }
+
+  if (isCanonicalPluginDir(dir)) {
+    return [dir];
+  }
+
+  if (existsSync(join(dir, ".litemcp", "suite.json"))) {
+    return discoverCanonicalSuitePlugins(dir);
+  }
+
+  const canonicalSuitePlugins = discoverCanonicalSuitePlugins(dir);
+  if (canonicalSuitePlugins.length > 0) {
+    return canonicalSuitePlugins;
   }
 
   if (isCursorPluginDir(dir) || isAntigravityPluginDir(dir)) {
@@ -126,6 +150,8 @@ export function inspectPlugin(plugin: CanonicalPlugin): PluginInspection {
 /** Compile a single canonical plugin to the target harness format. */
 export function compilePlugin(plugin: CanonicalPlugin, options: CompileOptions): CompileResult {
   switch (options.target) {
+    case "canonical":
+      return compileToCanonical(plugin, options);
     case "antigravity":
       return compileToAntigravity(plugin, options);
     case "cursor":
@@ -161,7 +187,9 @@ export function compileSuite(
   }
 
   const outDir = resolve(options.outDir);
-  const useMultiplex = options.target === "antigravity" && options.multiplex === true;
+  const runtimeMode = options.runtime ?? (options.target === "antigravity" ? "reference" : "copy");
+  const useMultiplex =
+    (options.target === "antigravity" || options.target === "cursor") && options.multiplex === true;
   const compiledPlugins: Array<{ plugin: CanonicalPlugin; outDir: string }> = [];
   const results: CompileResult[] = [];
   for (const pluginDir of pluginDirs) {
@@ -174,6 +202,7 @@ export function compileSuite(
     results.push(
       compilePlugin(plugin, {
         ...options,
+        runtime: runtimeMode,
         outDir: pluginOutDir,
         skipHooks: useMultiplex || options.skipHooks,
       }),
@@ -181,15 +210,18 @@ export function compileSuite(
   }
 
   if (useMultiplex) {
-    const targets = buildAntigravityDispatchTargets(
-      compiledPlugins,
-      options.runtime ?? "reference",
-    );
+    const targets =
+      options.target === "antigravity"
+        ? buildAntigravityDispatchTargets(compiledPlugins, runtimeMode)
+        : buildCursorDispatchTargets(compiledPlugins, runtimeMode);
     if (targets.length > 0) {
-      const filesWritten = writeAntigravityDispatcher(outDir, targets, options.litemcpBin);
+      const filesWritten =
+        options.target === "antigravity"
+          ? writeAntigravityDispatcher(outDir, targets, options.litemcpBin)
+          : writeCursorDispatcher(outDir, targets, options.litemcpBin);
       results.push({
         pluginName: "_litemcp-dispatcher",
-        target: "antigravity",
+        target: options.target,
         outDir: join(outDir, "_litemcp-dispatcher"),
         filesWritten,
         warnings: [],
@@ -213,6 +245,7 @@ export function compileSuite(
 function isSinglePluginInput(sourcePath: string): boolean {
   const dir = resolve(sourcePath);
   return (
+    isCanonicalPluginDir(dir) ||
     existsSync(join(dir, ".cursor-plugin", "plugin.json")) ||
     isClaudeCodePluginDir(dir) ||
     isGeminiCliPluginDir(dir) ||

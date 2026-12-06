@@ -1,12 +1,27 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { parseMcpServersMap } from "../adapters/shared.ts";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  asString,
+  parseMcpServersMap,
+  resolveCwdPath,
+  resolveRootTokens,
+} from "../adapters/shared.ts";
 import { discoverPlugins, readPlugin } from "../compiler.ts";
 import { createLogger } from "../logger.ts";
+import type { CanonicalMcpServer } from "../types.ts";
 import { expandHomePath } from "./proxy.ts";
 
 const log = createLogger("litemcp:serve");
@@ -15,6 +30,7 @@ export const DEFAULT_SERVE_PORT = 47821;
 const MAX_BODY_BYTES = 1_000_000;
 const REFUSAL_LOG_INTERVAL_MS = 1000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const ROUTE_NAME_RE = /^[A-Za-z0-9._-]+$/;
 
 export interface StdioBackendSpec {
   name: string;
@@ -196,6 +212,156 @@ export function resolveOrCreateServeToken(
   return generated;
 }
 
+export interface LoadedServeConfig {
+  handlers: Record<string, RpcHandler>;
+  backends: StdioBackendSpec[];
+  portEnv?: string | undefined;
+  tokenFile?: string | undefined;
+}
+
+interface ParsedSuiteManifest {
+  suiteRoot: string;
+  manifestPath: string;
+  doc: Record<string, unknown>;
+}
+
+function assertValidRouteName(name: string, context: string): void {
+  if (!ROUTE_NAME_RE.test(name)) {
+    throw new Error(`Invalid MCP route name "${name}" in ${context}`);
+  }
+}
+
+function resolveEnvTokens(env: Record<string, string>, pluginDir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(env)) {
+    out[key] = resolveRootTokens(val, pluginDir);
+  }
+  return out;
+}
+
+function addStdioSpec(
+  specsByName: Map<string, StdioBackendSpec>,
+  server: CanonicalMcpServer,
+  pluginDir: string | undefined,
+  context: string,
+): void {
+  if (!server.command || server.disabled) return;
+  assertValidRouteName(server.name, context);
+  if (specsByName.has(server.name)) {
+    throw new Error(`Duplicate MCP route name "${server.name}" in ${context}`);
+  }
+  specsByName.set(server.name, {
+    name: server.name,
+    command: pluginDir ? resolveRootTokens(server.command, pluginDir) : server.command,
+    args: server.args?.map((arg) => (pluginDir ? resolveRootTokens(arg, pluginDir) : arg)),
+    env: server.env
+      ? pluginDir
+        ? resolveEnvTokens(server.env, pluginDir)
+        : server.env
+      : undefined,
+    cwd: server.cwd ? (pluginDir ? resolveCwdPath(server.cwd, pluginDir) : server.cwd) : undefined,
+  });
+}
+
+function tryLoadSuiteManifest(absPath: string): ParsedSuiteManifest | undefined {
+  let suiteRoot: string;
+  let manifestPath: string;
+  if (statSync(absPath).isFile()) {
+    if (basename(absPath) !== "suite.json" || basename(dirname(absPath)) !== ".litemcp") {
+      return undefined;
+    }
+    manifestPath = absPath;
+    suiteRoot = dirname(dirname(absPath));
+  } else {
+    manifestPath = join(absPath, ".litemcp", "suite.json");
+    if (!existsSync(manifestPath)) return undefined;
+    suiteRoot = absPath;
+  }
+
+  const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Expected JSON object in ${manifestPath}`);
+  }
+  return {
+    suiteRoot,
+    manifestPath,
+    doc: parsed as Record<string, unknown>,
+  };
+}
+
+function discoverSuitePluginDirs(suite: ParsedSuiteManifest): string[] {
+  const rawPlugins = suite.doc.plugins;
+  if (rawPlugins === undefined) {
+    return discoverPlugins(suite.suiteRoot);
+  }
+  if (!Array.isArray(rawPlugins)) {
+    throw new Error(`Expected "plugins" array in ${suite.manifestPath}`);
+  }
+
+  const dirs: string[] = [];
+  for (const item of rawPlugins) {
+    const source =
+      typeof item === "string"
+        ? item
+        : item && typeof item === "object" && !Array.isArray(item)
+          ? asString((item as Record<string, unknown>).source)
+          : undefined;
+    if (!source) continue;
+    const target = resolve(suite.suiteRoot, source);
+    if (existsSync(target)) {
+      dirs.push(target);
+    }
+  }
+  return dirs;
+}
+
+function readSuitePluginMcpServers(pluginDir: string): CanonicalMcpServer[] {
+  if (existsSync(join(pluginDir, ".litemcp", "plugin.json"))) {
+    return parseMcpServersMap(join(pluginDir, "mcp.json"));
+  }
+  return readPlugin(pluginDir).mcpServers;
+}
+
+/** Resolve a relative path strictly inside `suiteRoot`, rejecting traversal and symlink escapes. */
+function resolveSafeSuiteSubpath(suiteRoot: string, rawRelPath: string, label: string): string {
+  const trimmed = rawRelPath.trim();
+  if (!trimmed) {
+    throw new Error(`${label} must be a non-empty relative path inside suite root`);
+  }
+  if (trimmed.includes("\0")) {
+    throw new Error(`${label} contains null byte: "${rawRelPath}"`);
+  }
+  if (
+    isAbsolute(trimmed) ||
+    /^[A-Za-z]:/.test(trimmed) ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\")
+  ) {
+    throw new Error(`${label} must be a relative path inside suite root: "${rawRelPath}"`);
+  }
+  if (trimmed.split(/[\\/]/).includes("..")) {
+    throw new Error(`${label} must not contain ".." path traversal: "${rawRelPath}"`);
+  }
+
+  const resolvedRoot = resolve(suiteRoot);
+  const candidate = resolve(resolvedRoot, trimmed);
+  const lexicalRel = relative(resolvedRoot, candidate);
+  if (!lexicalRel || lexicalRel.split(/[\\/]/)[0] === ".." || isAbsolute(lexicalRel)) {
+    throw new Error(`${label} escapes suite root: "${rawRelPath}"`);
+  }
+  if (!existsSync(candidate)) {
+    throw new Error(`${label} does not exist: ${candidate}`);
+  }
+
+  const realRoot = realpathSync(resolvedRoot);
+  const realTarget = realpathSync(candidate);
+  const realRel = relative(realRoot, realTarget);
+  if (!realRel || realRel.split(/[\\/]/)[0] === ".." || isAbsolute(realRel)) {
+    throw new Error(`${label} resolves outside suite root: "${rawRelPath}"`);
+  }
+  return realTarget;
+}
+
 /** Load stdio backend specs from either a JSON config (`mcpServers`/`servers`) or plugin suite dir. */
 export function loadServeBackends(configPath: string): StdioBackendSpec[] {
   const absPath = resolve(expandHomePath(configPath));
@@ -204,36 +370,42 @@ export function loadServeBackends(configPath: string): StdioBackendSpec[] {
   }
 
   const specsByName = new Map<string, StdioBackendSpec>();
+  const suite = tryLoadSuiteManifest(absPath);
+  if (suite) {
+    for (const pluginDir of discoverSuitePluginDirs(suite)) {
+      for (const s of readSuitePluginMcpServers(pluginDir)) {
+        addStdioSpec(specsByName, s, pluginDir, `suite plugin "${pluginDir}"`);
+      }
+    }
+    return [...specsByName.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
   if (statSync(absPath).isFile()) {
     const raw = JSON.parse(readFileSync(absPath, "utf8")) as Record<string, unknown>;
-    const mapKey = raw.mcpServers ? absPath : undefined;
-    if (mapKey) {
+    if (raw.mcpServers) {
       for (const s of parseMcpServersMap(absPath)) {
-        if (s.command && !s.disabled) {
-          specsByName.set(s.name, {
-            name: s.name,
-            command: s.command,
-            args: s.args,
-            env: s.env,
-            cwd: s.cwd,
-          });
-        }
+        addStdioSpec(specsByName, s, undefined, absPath);
       }
     } else if (raw.servers && typeof raw.servers === "object" && !Array.isArray(raw.servers)) {
       for (const [name, entry] of Object.entries(raw.servers as Record<string, unknown>)) {
         if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
         const server = entry as Record<string, unknown>;
         if (typeof server.command === "string" && server.disabled !== true) {
-          specsByName.set(name, {
-            name,
-            command: server.command,
-            args: Array.isArray(server.args) ? (server.args as string[]) : undefined,
-            env:
-              server.env && typeof server.env === "object" && !Array.isArray(server.env)
-                ? (server.env as Record<string, string>)
-                : undefined,
-            cwd: typeof server.cwd === "string" ? server.cwd : undefined,
-          });
+          addStdioSpec(
+            specsByName,
+            {
+              name,
+              command: server.command,
+              args: Array.isArray(server.args) ? (server.args as string[]) : undefined,
+              env:
+                server.env && typeof server.env === "object" && !Array.isArray(server.env)
+                  ? (server.env as Record<string, string>)
+                  : undefined,
+              cwd: typeof server.cwd === "string" ? server.cwd : undefined,
+            },
+            undefined,
+            absPath,
+          );
         }
       }
     }
@@ -243,18 +415,87 @@ export function loadServeBackends(configPath: string): StdioBackendSpec[] {
   for (const pluginDir of discoverPlugins(absPath)) {
     const plugin = readPlugin(pluginDir);
     for (const s of plugin.mcpServers) {
-      if (s.command && !s.disabled) {
-        specsByName.set(s.name, {
-          name: s.name,
-          command: s.command,
-          args: s.args,
-          env: s.env,
-          cwd: s.cwd,
-        });
-      }
+      addStdioSpec(specsByName, s, pluginDir, `plugin "${pluginDir}"`);
     }
   }
   return [...specsByName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Load both in-process `hub.entry` handlers (from `.litemcp/suite.json`) and stdio backends. */
+export async function loadServeHandlersAndBackends(configPath: string): Promise<LoadedServeConfig> {
+  const absPath = resolve(expandHomePath(configPath));
+  if (!existsSync(absPath)) {
+    throw new Error(`Serve config path does not exist: ${absPath}`);
+  }
+
+  const backends = loadServeBackends(absPath);
+  const suite = tryLoadSuiteManifest(absPath);
+  if (!suite || suite.doc.hub === undefined) {
+    return { handlers: {}, backends };
+  }
+
+  const rawHub = suite.doc.hub;
+  if (!rawHub || typeof rawHub !== "object" || Array.isArray(rawHub)) {
+    throw new Error(`Invalid "hub" configuration in ${suite.manifestPath}: expected an object`);
+  }
+  const hubObj = rawHub as Record<string, unknown>;
+  const portEnv = asString(hubObj.portEnv);
+  const tokenFile = asString(hubObj.tokenFile);
+  const rawEntry = hubObj.entry;
+
+  const handlers: Record<string, RpcHandler> = {};
+  if (rawEntry !== undefined) {
+    if (typeof rawEntry !== "string") {
+      throw new Error(
+        `Invalid "hub.entry" in ${suite.manifestPath}: expected a relative path string`,
+      );
+    }
+    const realEntry = resolveSafeSuiteSubpath(suite.suiteRoot, rawEntry, "hub.entry");
+    if (!statSync(realEntry).isFile()) {
+      throw new Error(`hub.entry must point to a file: ${realEntry}`);
+    }
+
+    const mod = (await import(pathToFileURL(realEntry).href)) as Record<string, unknown>;
+    const builder =
+      typeof mod.buildHubHandlers === "function"
+        ? mod.buildHubHandlers
+        : typeof mod.default === "function"
+          ? mod.default
+          : undefined;
+    if (!builder) {
+      throw new Error(
+        `Hub entry "${rawEntry}" must export buildHubHandlers or a default builder function`,
+      );
+    }
+
+    const realSuiteRoot = realpathSync(suite.suiteRoot);
+    const built = await (builder as (ctx: { suiteRoot: string }) => Promise<unknown> | unknown)({
+      suiteRoot: realSuiteRoot,
+    });
+    if (!built || typeof built !== "object" || Array.isArray(built)) {
+      throw new Error(
+        `Hub entry "${rawEntry}" builder must return a plain object mapping server names to handlers`,
+      );
+    }
+
+    for (const [name, handler] of Object.entries(built)) {
+      assertValidRouteName(name, `hub.entry "${rawEntry}"`);
+      if (typeof handler !== "function") {
+        throw new Error(`Hub handler "${name}" in "${rawEntry}" is not a function`);
+      }
+      handlers[name] = handler as RpcHandler;
+    }
+  }
+
+  for (const backend of backends) {
+    if (Object.hasOwn(handlers, backend.name)) {
+      throw new Error(
+        `Duplicate MCP route name "${backend.name}": defined by both hub.entry and stdio backend`,
+      );
+    }
+  }
+
+  return { handlers, backends, portEnv, tokenFile };
 }
 
 function readHttpBody(req: IncomingMessage): Promise<string> {
@@ -303,16 +544,29 @@ export interface ServeHubHandle {
 /** Create the canonical loopback Streamable HTTP MCP hub hosting stdio or handler backends. */
 export function createServeHub(options: ServeHubOptions): ServeHubHandle {
   const backends = new Map<string, StdioMcpBackend>();
-  for (const spec of options.backends ?? []) {
-    backends.set(spec.name, new StdioMcpBackend(spec, options.requestTimeoutMs));
-  }
-
   const handlers = new Map<string, RpcHandler>();
+
   for (const [name, handler] of Object.entries(options.handlers ?? {})) {
+    assertValidRouteName(name, "handlers");
+    if (handlers.has(name)) {
+      throw new Error(`Duplicate MCP route name "${name}" in handlers`);
+    }
     handlers.set(name, handler);
   }
-  for (const [name, backend] of backends) {
-    handlers.set(name, (msg) => backend.call(msg));
+
+  for (const spec of options.backends ?? []) {
+    assertValidRouteName(spec.name, "backends");
+    if (backends.has(spec.name)) {
+      throw new Error(`Duplicate MCP route name "${spec.name}" in backends`);
+    }
+    if (handlers.has(spec.name)) {
+      throw new Error(
+        `Duplicate MCP route name "${spec.name}": collides between handler and stdio backend`,
+      );
+    }
+    const backend = new StdioMcpBackend(spec, options.requestTimeoutMs);
+    backends.set(spec.name, backend);
+    handlers.set(spec.name, (msg) => backend.call(msg));
   }
 
   const expectedBearer = Buffer.from(`Bearer ${options.token}`, "utf8");
@@ -465,10 +719,20 @@ export async function runServeCli(options: {
   tokenEnv?: string | undefined;
   tokenFile?: string | undefined;
 }): Promise<void> {
-  const port = options.port ?? DEFAULT_SERVE_PORT;
-  const token = resolveOrCreateServeToken(options.tokenEnv, options.tokenFile);
-  const backends = loadServeBackends(options.configPath);
-  const hub = createServeHub({ token, port, backends });
+  const loaded = await loadServeHandlersAndBackends(options.configPath);
+  const envPortRaw = loaded.portEnv ? process.env[loaded.portEnv]?.trim() : undefined;
+  const envPort = envPortRaw ? Number(envPortRaw) : undefined;
+  if (envPort !== undefined && (!Number.isInteger(envPort) || envPort < 0 || envPort > 65535)) {
+    throw new Error(`Invalid port in ${loaded.portEnv}: "${envPortRaw ?? ""}"`);
+  }
+  const port = options.port ?? envPort ?? DEFAULT_SERVE_PORT;
+  const token = resolveOrCreateServeToken(options.tokenEnv, options.tokenFile ?? loaded.tokenFile);
+  const hub = createServeHub({
+    token,
+    port,
+    handlers: loaded.handlers,
+    backends: loaded.backends,
+  });
 
   await new Promise<void>((resolveListen, rejectListen) => {
     hub.server.once("error", rejectListen);
@@ -482,11 +746,19 @@ export async function runServeCli(options: {
   });
 
   await new Promise<void>((resolveDone) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      process.off("SIGINT", shutdown);
+      process.off("SIGTERM", shutdown);
+      resolveDone();
+    };
     const shutdown = () => {
-      void hub.close().finally(resolveDone);
+      void hub.close().finally(finish);
     };
     process.once("SIGINT", shutdown);
     process.once("SIGTERM", shutdown);
-    hub.server.once("close", resolveDone);
+    hub.server.once("close", finish);
   });
 }
