@@ -13,10 +13,10 @@
 
 ### In scope
 
-- Canonical data model (`CanonicalPlugin`, `CanonicalHookEntry`, `CanonicalMcpServer`, `CanonicalRule`, `CanonicalSkill`, `CanonicalAgent`) and bidirectional harness adapters under `src/adapters/`.
-- Single-plugin and marketplace suite discovery and compilation (`litemcp inspect`, `litemcp compile`), including `--multiplex` hook dispatch generation (`_litemcp-dispatcher` + `.litemcp-hooks.json`).
-- Runtime hook normalization, filtering, subprocess execution, and stdout/exit-code serialization (`litemcp hook`, `litemcp dispatch`, `runUniversalHook`).
-- Canonical loopback Streamable HTTP MCP hub (`litemcp serve`) multiplexing shared local backends on `127.0.0.1` with constant-time Bearer token enforcement and DNS-rebinding guards.
+- Canonical data model (`CanonicalPlugin`, `CanonicalHookEntry`, `CanonicalMcpServer`, `CanonicalRule`, `CanonicalSkill`, `CanonicalAgent`), `.litemcp/` on-disk canonical suite/plugin manifest format, and bidirectional harness adapters under `src/adapters/`.
+- Single-plugin and suite discovery and compilation (`litemcp inspect`, `litemcp compile`), including `--multiplex` hook dispatch generation (`_litemcp-dispatcher` + `.litemcp-hooks.json`) and first-class Cursor suite compilation (`--to cursor`).
+- Runtime hook normalization, filtering, subprocess execution, and stdout/exit-code serialization (`litemcp hook`, `litemcp dispatch`, `runUniversalHook`), supporting both `--from canonical` and target-native hooks.
+- Canonical loopback Streamable HTTP MCP hub (`litemcp serve`) hosting in-process suite read modules (`hub.entry`) plus managed stdio backends on `127.0.0.1` with constant-time Bearer token enforcement and DNS-rebinding guards.
 - Stdio-to-Streamable-HTTP MCP proxy (`litemcp mcp-proxy`) with `process.env` / `0600` token-file resolution, detached daemon auto-start on `/health` refusal, and centralized OAuth 2.1 PKCE browser authentication on upstream `401` challenges.
 - `--stdio-env-proxy` compile mode eliminating per-plugin `variables` forms in Antigravity so plugins load enabled immediately with zero secrets stored on disk.
 - Workstation health diagnostics (`litemcp doctor`) and structured severity/summary logging in CLI compilation output.
@@ -57,6 +57,10 @@
 | FR-07 | Host a canonical loopback Streamable HTTP MCP hub (`litemcp serve`) exposing `/mcp/<server>`, `/health`, and `/shutdown` with detached `--autostart` support | Developer | Must |
 | FR-08 | Respect `DiagnosticWarning.severity` (`info` vs `warn`) and summarize identical suite-wide compile notices into one line | Developer | Must |
 | FR-09 | Inspect compiled bundles, hook dispatcher manifests, token availability, and `/health` reachability via `litemcp doctor` | Developer | Must |
+| FR-10 | Detect, inspect, and parse canonical `.litemcp/suite.json` + `.litemcp/plugin.json` bundles directly as `"canonical"` source format | Developer | Must |
+| FR-11 | Pass through `--from canonical` hook JSON cleanly without legacy translation layers in `litemcp hook` and `litemcp dispatch` | Host harness | Must |
+| FR-12 | Host both in-process suite read-tier handlers (`hub.entry`) and standalone stdio backends in one unified `litemcp serve` process | Developer | Must |
+| FR-13 | Compile canonical suites cleanly to Cursor (`--to cursor`) including `.cursor-plugin/`, `mcp.json`, `hooks/hooks.json`, and `rules/*.mdc` with zero bespoke workspace loaders | Developer | Must |
 
 ### Non-functional
 
@@ -138,7 +142,7 @@ flowchart TB
 
 ### CLI and Adapter Compiler
 
-- **Responsibility:** Parse CLI flags, discover plugins, read source formats into `CanonicalPlugin`, execute target adapters, emit suite diagnostics, and run `litemcp doctor`.
+- **Responsibility:** Parse CLI flags, discover canonical (`.litemcp/suite.json`) and harness plugin suites, read source formats into `CanonicalPlugin`, execute target adapters (including `--to cursor` and `--to canonical`), emit suite diagnostics, and run `litemcp doctor`.
 - **Technology:** Node.js `>= 24` native TypeScript (`src/cli.ts`, `src/compiler.ts`, `src/doctor.ts`, `src/adapters/*.ts`).
 - **Interfaces:** CLI subcommands (`inspect`, `compile`, `doctor`) plus library exports in `src/index.ts`.
 - **Data owned:** Generated plugin directories, `.litemcp-hooks.json`, `plugins.json`.
@@ -162,7 +166,7 @@ flowchart TB
 
 ### Canonical HTTP MCP Hub
 
-- **Responsibility:** Expose shared MCP servers (configured stdio backends wrapped as JSON-RPC handlers or imported handlers) over loopback Streamable HTTP (`/mcp/<name>`, `/health`, `/shutdown`), enforcing `Host`, `Origin`, and constant-time Bearer checks.
+- **Responsibility:** Expose shared MCP servers—both in-process suite read-tier handlers loaded from `.litemcp/suite.json` (`hub.entry`) and configured stdio backends—over loopback Streamable HTTP (`/mcp/<name>`, `/health`, `/shutdown`), enforcing `Host`, `Origin`, and constant-time Bearer checks.
 - **Technology:** `node:http` and `node:crypto` (`timingSafeEqual`) in `src/runtime/serve.ts`.
 - **Interfaces:** `litemcp serve --config <path> [--port 47821] [--token-file <path>]`.
 - **Data owned:** Loopback bearer token file (`~/.litemcp/serve.token`, mode `0600`) and in-memory backend MCP sessions.
@@ -306,6 +310,7 @@ erDiagram
 | Local IPC diagnostics | Information Disclosure | Misconfigured client logs full `Authorization` header to stderr | Rate-limit refusal logs and log only credential state (`none`, `mismatch`, `uninterpolated`), never values | T-002, T-009 |
 | PKCE OAuth flow | Tampering / Elevation | Interception of redirect authorization code on localhost callback | Cryptographic `state` parameter check plus PKCE `S256` code challenge and single-use listener close | T-007 |
 | Hook shell matcher | Denial of Service / Bypass | Shell metacharacters break matcher or fail-open script masks block | Base64-encode command payloads across shell hops and enforce explicit `failClosed` handling | T-001, T-003 |
+| In-process hub entry loader | Tampering / Misrouting | Malicious or colliding route names in `hub.entry` hijack `/mcp/<name>` | Resolve `hub.entry` inside declared suite root only, reject duplicate route names, expose read-tier handlers only | T-015 |
 
 ## 11. Observability
 
@@ -367,7 +372,7 @@ erDiagram
 | --- | --- | --- |
 | LiteLLM | Uniform provider/harness abstraction behind one canonical API model | MIT |
 | MCP Authorization specification (OAuth 2.1 + RFC 9728) | `WWW-Authenticate` metadata discovery, Dynamic Client Registration, and PKCE loopback flow | Open Standard |
-| `cursor-ops-plugins` loopback Streamable HTTP server | `127.0.0.1` Host/Origin DNS-rebinding guards, `timingSafeEqual` Bearer check, `/health` and `/mcp/<provider>` routing | MIT |
+| `tickit` (formerly `cursor-ops-plugins`) | Canonical `.litemcp/` plugin suite pattern and loopback `/mcp/<provider>` routing | MIT |
 
 ## 17. Decisions
 
@@ -378,6 +383,8 @@ erDiagram
 | [0003](docs/adr/0003-single-process-hook-dispatcher.md) | Single-process hook multiplexer (`_litemcp-dispatcher`) | Accepted |
 | [0004](docs/adr/0004-canonical-http-mcp-hub-and-stdio-proxy.md) | Canonical loopback HTTP MCP hub and stdio-to-HTTP proxy | Accepted |
 | [0005](docs/adr/0005-centralized-oauth-and-token-discovery.md) | Centralized OAuth 2.1 PKCE and silent local token discovery | Accepted |
+| [0006](docs/adr/0006-on-disk-canonical-manifest-format.md) | On-disk canonical manifest format (`.litemcp/plugin.json` and `.litemcp/suite.json`) | Proposed |
+| [0007](docs/adr/0007-unified-in-process-and-stdio-mcp-hub.md) | Unified in-process and stdio loopback HTTP MCP hub (`litemcp serve`) | Proposed |
 
 ## 18. Risks
 
@@ -393,7 +400,7 @@ erDiagram
 | Term | Meaning |
 | --- | --- |
 | Harness | An AI coding client environment such as Cursor, Antigravity, Claude Code, Codex, Gemini CLI, OpenCode, or Copilot |
-| Canonical model | Internal intermediate representation (`CanonicalPlugin`) decoupled from harness-specific file schemas |
+| Canonical model | `.litemcp/` on-disk format and `CanonicalPlugin` TypeScript IR decoupled from target harness file schemas |
 | Hook multiplexer | Single-process runtime (`litemcp dispatch`) evaluating matching hook scripts for an entire plugin suite |
 | Canonical HTTP hub | Loopback Streamable HTTP server (`litemcp serve`) hosting shared MCP servers once per workstation |
 | Stdio-to-HTTP proxy | Thin bridge process (`litemcp mcp-proxy`) translating harness stdio JSON-RPC to HTTP requests and OAuth 2.1 headers |
