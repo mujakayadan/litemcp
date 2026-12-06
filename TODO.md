@@ -237,6 +237,7 @@ Make `.litemcp/suite.json` and `.litemcp/plugin.json` first-class source and tar
 
 ### T-013 Implement `.litemcp/` canonical adapter (`src/adapters/canonical.ts`)
 
+- **Issue:** #19
 - **Milestone:** M5
 - **Depends on:** T-001
 - **Traces:** FR-10, ARCHITECTURE.md §5 Containers, ADR-0006
@@ -251,6 +252,7 @@ Create `src/adapters/canonical.ts` implementing `isCanonicalPluginDir`, `discove
 
 ### T-014 Support `--from canonical` in `litemcp hook` and `litemcp dispatch`
 
+- **Issue:** #20
 - **Milestone:** M5
 - **Depends on:** T-002, T-013
 - **Traces:** FR-11, ARCHITECTURE.md §7 Runtime flows, ADR-0006
@@ -269,6 +271,7 @@ Consolidate `ops serve` functionality into `litemcp serve` via in-process suite 
 
 ### T-015 Support in-process `hub.entry` route mounting in `litemcp serve`
 
+- **Issue:** #21
 - **Milestone:** M6
 - **Depends on:** T-008, T-013
 - **Traces:** FR-12, NFR-02, ARCHITECTURE.md §5 Containers, ADR-0007
@@ -283,6 +286,7 @@ Extend `.litemcp/suite.json` parsing and `src/runtime/serve.ts` (`loadServeBacke
 
 ### T-016 Enable first-class `--to cursor` suite compilation and cross-harness `--autostart`
 
+- **Issue:** #22
 - **Milestone:** M6
 - **Depends on:** T-013, T-015
 - **Traces:** FR-13, NFR-03, ARCHITECTURE.md §6 Deployment, ADR-0006, ADR-0007
@@ -297,6 +301,7 @@ Enhance `src/adapters/cursor.ts` and `src/cli.ts` so compiling a canonical `.lit
 
 ### T-017 Update `litemcp` documentation, runbook, and fixtures for canonical by default
 
+- **Issue:** #23
 - **Milestone:** M6
 - **Depends on:** T-013, T-014, T-015, T-016
 - **Traces:** NFR-05, ARCHITECTURE.md §14 Environments and delivery

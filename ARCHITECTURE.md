@@ -383,8 +383,8 @@ erDiagram
 | [0003](docs/adr/0003-single-process-hook-dispatcher.md) | Single-process hook multiplexer (`_litemcp-dispatcher`) | Accepted |
 | [0004](docs/adr/0004-canonical-http-mcp-hub-and-stdio-proxy.md) | Canonical loopback HTTP MCP hub and stdio-to-HTTP proxy | Accepted |
 | [0005](docs/adr/0005-centralized-oauth-and-token-discovery.md) | Centralized OAuth 2.1 PKCE and silent local token discovery | Accepted |
-| [0006](docs/adr/0006-on-disk-canonical-manifest-format.md) | On-disk canonical manifest format (`.litemcp/plugin.json` and `.litemcp/suite.json`) | Proposed |
-| [0007](docs/adr/0007-unified-in-process-and-stdio-mcp-hub.md) | Unified in-process and stdio loopback HTTP MCP hub (`litemcp serve`) | Proposed |
+| [0006](docs/adr/0006-on-disk-canonical-manifest-format.md) | On-disk canonical manifest format (`.litemcp/plugin.json` and `.litemcp/suite.json`) | Accepted |
+| [0007](docs/adr/0007-unified-in-process-and-stdio-mcp-hub.md) | Unified in-process and stdio loopback HTTP MCP hub (`litemcp serve`) | Accepted |
 
 ## 18. Risks
 
