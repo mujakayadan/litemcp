@@ -417,4 +417,40 @@ describe("canonical .litemcp adapter", () => {
     expect(compileRes.status).toBe(0);
     expect(existsSync(join(out, ".litemcp", "plugin.json"))).toBe(true);
   });
+
+  it("compiles a canonical suite to Cursor with --multiplex without leaking .litemcp/", async () => {
+    const { runDoctor } = await import("../doctor.ts");
+    const suiteDir = makeTempDir("litemcp-canon-cursor-suite-");
+    const plugDir = join(suiteDir, "plugins", "alpha");
+    const outDir = makeTempDir("litemcp-canon-cursor-out-");
+    createCanonicalPluginFixture(plugDir, "alpha");
+    for (const file of ["session.mjs", "guard.mjs", "mcp-guard.mjs", "review.mjs"]) {
+      writeFileSync(join(plugDir, "hooks", file), "// noop hook\n");
+    }
+    mkdirSync(join(suiteDir, ".litemcp"), { recursive: true });
+    writeFileSync(
+      join(suiteDir, ".litemcp", "suite.json"),
+      JSON.stringify({
+        name: "demo-suite",
+        plugins: [{ name: "alpha", source: "./plugins/alpha" }],
+      }),
+    );
+
+    const compiled = compileSuite(suiteDir, {
+      target: "cursor",
+      outDir,
+      multiplex: true,
+      litemcpBin: "litemcp",
+    });
+
+    expect(compiled.results.map((r) => r.pluginName)).toContain("_litemcp-dispatcher");
+    const cursorPlugDir = join(outDir, "alpha");
+    expect(existsSync(join(cursorPlugDir, ".cursor-plugin", "plugin.json"))).toBe(true);
+    expect(existsSync(join(cursorPlugDir, ".litemcp"))).toBe(false);
+    expect(existsSync(join(cursorPlugDir, "hooks", "hooks.json"))).toBe(false);
+    expect(existsSync(join(outDir, "_litemcp-dispatcher", "hooks", "hooks.json"))).toBe(true);
+
+    const doctorReport = await runDoctor({ dir: outDir });
+    expect(doctorReport.ok).toBe(true);
+  });
 });

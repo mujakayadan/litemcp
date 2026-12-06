@@ -21,10 +21,12 @@ import {
 import { compileToCodex, isCodexPluginDir, readCodexPlugin } from "./adapters/codex.ts";
 import { compileToCopilot, isCopilotPluginDir, readCopilotPlugin } from "./adapters/copilot.ts";
 import {
+  buildCursorDispatchTargets,
   compileToCursor,
   discoverCursorMarketplacePlugins,
   isCursorPluginDir,
   readCursorPlugin,
+  writeCursorDispatcher,
 } from "./adapters/cursor.ts";
 import {
   compileToGeminiCli,
@@ -185,7 +187,9 @@ export function compileSuite(
   }
 
   const outDir = resolve(options.outDir);
-  const useMultiplex = options.target === "antigravity" && options.multiplex === true;
+  const runtimeMode = options.runtime ?? (options.target === "antigravity" ? "reference" : "copy");
+  const useMultiplex =
+    (options.target === "antigravity" || options.target === "cursor") && options.multiplex === true;
   const compiledPlugins: Array<{ plugin: CanonicalPlugin; outDir: string }> = [];
   const results: CompileResult[] = [];
   for (const pluginDir of pluginDirs) {
@@ -198,6 +202,7 @@ export function compileSuite(
     results.push(
       compilePlugin(plugin, {
         ...options,
+        runtime: runtimeMode,
         outDir: pluginOutDir,
         skipHooks: useMultiplex || options.skipHooks,
       }),
@@ -205,15 +210,18 @@ export function compileSuite(
   }
 
   if (useMultiplex) {
-    const targets = buildAntigravityDispatchTargets(
-      compiledPlugins,
-      options.runtime ?? "reference",
-    );
+    const targets =
+      options.target === "antigravity"
+        ? buildAntigravityDispatchTargets(compiledPlugins, runtimeMode)
+        : buildCursorDispatchTargets(compiledPlugins, runtimeMode);
     if (targets.length > 0) {
-      const filesWritten = writeAntigravityDispatcher(outDir, targets, options.litemcpBin);
+      const filesWritten =
+        options.target === "antigravity"
+          ? writeAntigravityDispatcher(outDir, targets, options.litemcpBin)
+          : writeCursorDispatcher(outDir, targets, options.litemcpBin);
       results.push({
         pluginName: "_litemcp-dispatcher",
-        target: "antigravity",
+        target: options.target,
         outDir: join(outDir, "_litemcp-dispatcher"),
         filesWritten,
         warnings: [],

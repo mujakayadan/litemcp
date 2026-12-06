@@ -332,6 +332,7 @@ export function writeSkillsDirectory(skills: CanonicalSkill[], outDir: string): 
 }
 
 const SKIP_RUNTIME_ENTRIES = new Set([
+  ".litemcp",
   ".cursor-plugin",
   ".claude-plugin",
   "skills",

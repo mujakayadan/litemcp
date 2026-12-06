@@ -79,21 +79,24 @@ flowchart LR
 You just need **Node.js >= 24** (it runs `.ts` files directly) and **pnpm**.
 
 ```sh
-# 1. Inspect a plugin or marketplace suite
-node ./src/cli.ts inspect ~/code/cursor-plugins
+# 1. Inspect a canonical (.litemcp/) plugin or suite
+node ./src/cli.ts inspect ~/code/tickit
 
 # 2. Compile to Antigravity (multiplexed hooks + zero-prompt stdio MCP proxy)
-node ./src/cli.ts compile ~/code/cursor-plugins --to antigravity --out ~/.gemini/config/plugins --bridge-self --multiplex --stdio-env-proxy --token-file ~/.ops/serve.token
+node ./src/cli.ts compile ~/code/tickit --to antigravity --out ~/.gemini/config/plugins --bridge-self --multiplex --stdio-env-proxy --token-file ~/.ops/serve.token
 
-# 3. Start the canonical loopback HTTP MCP hub (optional standalone daemon)
-node ./src/cli.ts serve --config ~/code/cursor-plugins
+# 3. Compile to Cursor (multiplexed hooks + .cursor-plugin manifests)
+node ./src/cli.ts compile ~/code/tickit --to cursor --out ~/.cursor/plugins/local --bridge-self --multiplex
 
-# 4. Verify compiled bundles, dispatcher targets, tokens, and /health
-node ./src/cli.ts doctor --dir ~/.gemini/config/plugins
+# 4. Start the canonical loopback HTTP MCP hub (supports suite hub.entry + stdio backends)
+node ./src/cli.ts serve --config ~/code/tickit --token-file ~/.ops/serve.token
 
-# 5. Compile a single plugin to Claude Code or Codex
-node ./src/cli.ts compile ~/code/cursor-plugins/plugins/my-plugin --to claude-code --out ./dist/claude
-node ./src/cli.ts compile ~/code/cursor-plugins/plugins/my-plugin --to codex --out ./dist/codex
+# 5. Verify compiled bundles, dispatcher targets, tokens, and /health
+node ./src/cli.ts doctor --dir ~/.gemini/config/plugins --probe-url http://127.0.0.1:47821/health
+
+# 6. Compile a single plugin to Claude Code or Codex
+node ./src/cli.ts compile ~/code/tickit/plugins/ops-github --to claude-code --out ./dist/claude
+node ./src/cli.ts compile ~/code/tickit/plugins/ops-github --to codex --out ./dist/codex
 ```
 
 > **Skip manual Antigravity token setup with `--stdio-env-proxy`:** By default, Antigravity plugins do not expand OS environment variables in `url`/`headers` and start disabled until you fill in their `variables` form. Pass `--stdio-env-proxy` (and optional `--token-file`) to rewrite env-gated HTTP servers to stdio `litemcp mcp-proxy` calls that read credentials from `process.env` or owner-only token files at runtime, keeping every plugin enabled immediately with zero secrets written to `mcp_config.json`.
@@ -144,13 +147,13 @@ const suite = compileSuite("/path/to/marketplace", {
 ### Commands
 
 - `litemcp inspect <source-dir> [--json]`: summarize plugins, MCP servers, hook events, rules, skills, and agents.
-- `litemcp compile <source-dir> --to <harness> --out <out-dir> [options]`: compile a single plugin or marketplace suite.
-  - `--to <cursor|antigravity|claude-code|codex|gemini-cli|opencode|copilot>`: target harness format.
+- `litemcp compile <source-dir> --to <harness> --out <out-dir> [options]`: compile a single plugin or canonical suite (`.litemcp/suite.json`).
+  - `--to <canonical|cursor|antigravity|claude-code|codex|gemini-cli|opencode|copilot>`: target format.
   - `--out <dir>`: output directory (single plugin writes to `<dir>`; suites write `<dir>/<plugin-name>/`).
-  - `--runtime <reference|copy>`: `reference` (default) resolves scripts against the source plugin directory; `copy` copies plugin runtime files into `--out`.
+  - `--runtime <reference|copy>`: `reference` resolves scripts against the source plugin directory (default for `antigravity`); `copy` copies runtime files into `--out` (default for `cursor` and other harnesses).
   - `--bridge-self`: embed the current `node <cli.ts>` path into generated hook commands so bridged hooks run without a global `litemcp` binary on `PATH`.
   - `--bridge-cmd <cmd>`: custom bridge binary or command name (defaults to `litemcp`).
-  - `--multiplex`: when targeting `antigravity`, emit a single-process `_litemcp-dispatcher` plugin and `.litemcp-hooks.json` manifest instead of per-plugin `hooks.json` files.
+  - `--multiplex`: when targeting `antigravity` or `cursor`, emit a single-process `_litemcp-dispatcher` plugin and `.litemcp-hooks.json` manifest instead of per-plugin hook files.
   - `--stdio-env-proxy`: when targeting `antigravity`, rewrite remote env-gated HTTP MCP servers to stdio `litemcp mcp-proxy` commands instead of declaring `variables`.
   - `--token-file <path>`: optional fallback token file passed as `--token-file` when `--stdio-env-proxy` is enabled.
   - `--registry`: when targeting `antigravity`, emit `plugins.json` in `--out`.
@@ -162,7 +165,7 @@ const suite = compileSuite("/path/to/marketplace", {
   - `--header <Name=Val>` / `--header-env <Name=ENV>`: additional static or env-sourced request headers.
   - `--autostart <cmd>` / `--autostart-b64 <b64>`: command spawned detached when `/health` refuses connection (`--health-url`, `--startup-timeout-ms`).
   - `--oauth`, `--oauth-client-id <id>`, `--oauth-scope <scope>`, `--oauth-timeout-ms <ms>`: enable centralized loopback OAuth 2.1 PKCE authentication with `0600` token caching.
-- `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>]`: host a canonical loopback (`127.0.0.1`) Streamable HTTP MCP hub (`/mcp/<server>`, `/health`, `/shutdown`) multiplexing stdio backends from a plugin suite or JSON MCP config.
+- `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>]`: host a canonical loopback (`127.0.0.1`) Streamable HTTP MCP hub (`/mcp/<server>`, `/health`, `/shutdown`) serving `.litemcp/suite.json` `hub.entry` read-tier handlers plus stdio backends from a plugin suite or JSON MCP config.
 - `litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>] [--json]`: verify Node.js version, compiled manifests, dispatcher target scripts, token sources, and HTTP `/health` reachability.
 - `litemcp hook --from <harness> --to <harness> [options] (-- <command...> | --cmd-b64 <b64>)`: runtime stdin/stdout bridge.
   - `--event <event>`: expected canonical hook event (`sessionStart`, `beforePrompt`, `beforeShell`, `beforeMcp`, `afterShell`, `afterMcp`, `afterFileEdit`, `preToolUse`, `postToolUse`, `stop`).

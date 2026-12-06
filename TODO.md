@@ -24,9 +24,9 @@ gantt
   section M4 Diagnostics and Hardening
   E-04 Doctor command and release hardening :done, e04, 2026-12-06, 2d
   section M5 Canonical Format
-  E-05 Canonical .litemcp format and hooks :e05, 2026-12-08, 3d
+  E-05 Canonical .litemcp format and hooks :done, e05, 2026-12-08, 3d
   section M6 Unified Hub and Cursor
-  E-06 Unified serve hub and Cursor suite :e06, 2026-12-10, 3d
+  E-06 Unified serve hub and Cursor suite :done, e06, 2026-12-10, 3d
 ```
 
 ## Definition of done
@@ -247,8 +247,8 @@ Create `src/adapters/canonical.ts` implementing `isCanonicalPluginDir`, `discove
 
 **Acceptance criteria**
 
-- [ ] `litemcp inspect` and `litemcp compile` discover `.litemcp/suite.json` suites and `.litemcp/plugin.json` plugins deterministically with zero Antigravity `plugin.json` collisions.
-- [ ] Round-trip and cross-compile tests in `src/adapters/adapters.test.ts` verify canonical -> Antigravity, Cursor, Claude Code, Codex, Gemini CLI, OpenCode, and Copilot output.
+- [x] `litemcp inspect` and `litemcp compile` discover `.litemcp/suite.json` suites and `.litemcp/plugin.json` plugins deterministically with zero Antigravity `plugin.json` collisions.
+- [x] Round-trip and cross-compile tests in `src/adapters/adapters.test.ts` verify canonical -> Antigravity, Cursor, Claude Code, Codex, Gemini CLI, OpenCode, and Copilot output.
 
 ### T-014 Support `--from canonical` in `litemcp hook` and `litemcp dispatch`
 
@@ -262,8 +262,8 @@ Update `src/runtime/normalize.ts`, `src/runtime/serialize.ts`, `src/runtime/hook
 
 **Acceptance criteria**
 
-- [ ] `litemcp hook --from canonical --to antigravity` (and `cursor`, `claude-code`, `gemini-cli`) preserves matcher filters, `agentMessage`/`userMessage`, `stop` continuation loops, and `failClosed` denials.
-- [ ] Multiplexed `.litemcp-hooks.json` dispatchers execute canonical-source hooks identically on Windows and Linux in `src/runtime/dispatch.test.ts`.
+- [x] `litemcp hook --from canonical --to antigravity` (and `cursor`, `claude-code`, `gemini-cli`) preserves matcher filters, `agentMessage`/`userMessage`, `stop` continuation loops, and `failClosed` denials.
+- [x] Multiplexed `.litemcp-hooks.json` dispatchers execute canonical-source hooks identically on Windows and Linux in `src/runtime/dispatch.test.ts`.
 
 ## E-06 Unified HTTP hub (`litemcp serve`) and Cursor suite parity
 
@@ -281,8 +281,8 @@ Extend `.litemcp/suite.json` parsing and `src/runtime/serve.ts` (`loadServeBacke
 
 **Acceptance criteria**
 
-- [ ] `litemcp serve --config <suite>` serves both in-process `hub.entry` handlers and standalone stdio backends in one HTTP process on `127.0.0.1:47821`.
-- [ ] Integration and security tests in `src/runtime/serve.test.ts` verify route collision rejection, path boundary validation inside suite root, and shared `/health` metadata.
+- [x] `litemcp serve --config <suite>` serves both in-process `hub.entry` handlers and standalone stdio backends in one HTTP process on `127.0.0.1:47821`.
+- [x] Integration and security tests in `src/runtime/serve.test.ts` verify route collision rejection, path boundary validation inside suite root, and shared `/health` metadata.
 
 ### T-016 Enable first-class `--to cursor` suite compilation and cross-harness `--autostart`
 
@@ -296,8 +296,8 @@ Enhance `src/adapters/cursor.ts` and `src/cli.ts` so compiling a canonical `.lit
 
 **Acceptance criteria**
 
-- [ ] `litemcp compile <canonical-suite> --to cursor --out <dir> --multiplex` produces valid Cursor plugin manifests, rules, hooks, and MCP configs verified by `src/adapters/adapters.test.ts` and `litemcp doctor`.
-- [ ] `litemcp doctor` supports verifying both Antigravity and Cursor compiled plugin directories cleanly (`--to` / auto-detected layout).
+- [x] `litemcp compile <canonical-suite> --to cursor --out <dir> --multiplex` produces valid Cursor plugin manifests, rules, hooks, and MCP configs verified by `src/adapters/adapters.test.ts` and `litemcp doctor`.
+- [x] `litemcp doctor` supports verifying both Antigravity and Cursor compiled plugin directories cleanly (`--to` / auto-detected layout).
 
 ### T-017 Update `litemcp` documentation, runbook, and fixtures for canonical by default
 
@@ -311,5 +311,5 @@ Update `README.md`, `ARCHITECTURE.md`, `docs/runbook.md`, `docs/architecture/run
 
 **Acceptance criteria**
 
-- [ ] `README.md`, `ARCHITECTURE.md`, and `docs/runbook.md` document `.litemcp/` canonical suites, unified `litemcp serve`, and `--to cursor` accurately with zero stale references.
-- [ ] `pnpm run check && pnpm run build` and `architecture_check` pass with zero errors across `ubuntu-latest` and `windows-latest`.
+- [x] `README.md`, `ARCHITECTURE.md`, and `docs/runbook.md` document `.litemcp/` canonical suites, unified `litemcp serve`, and `--to cursor` accurately with zero stale references.
+- [x] `pnpm run check && pnpm run build` and `architecture_check` pass with zero errors across `ubuntu-latest` and `windows-latest`.

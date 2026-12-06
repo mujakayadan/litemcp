@@ -29,10 +29,12 @@ export {
   readCopilotPlugin,
 } from "./adapters/copilot.ts";
 export {
+  buildCursorDispatchTargets,
   compileToCursor,
   discoverCursorMarketplacePlugins,
   isCursorPluginDir,
   readCursorPlugin,
+  writeCursorDispatcher,
 } from "./adapters/cursor.ts";
 export {
   compileToGeminiCli,
