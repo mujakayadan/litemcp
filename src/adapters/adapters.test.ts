@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { compilePlugin, readPlugin } from "../compiler.ts";
 import { parseFrontmatter } from "../frontmatter.ts";
+import { type DispatchManifest, dispatchHooks } from "../runtime/dispatch.ts";
+import type { CanonicalPlugin } from "../types.ts";
+import { buildCursorDispatchTargets, compileToCursor, writeCursorDispatcher } from "./cursor.ts";
 
 const tempDirs: string[] = [];
 
@@ -447,6 +450,270 @@ MODE = "read"
     expect(compiledMcp.mcpServers.remote_auth?.variables).toBeUndefined();
     expect(compiledMcp.mcpServers.remote_public).toEqual({
       url: "https://public.example.com/mcp",
+    });
+  });
+
+  it("compiles non-Cursor plugins to Cursor with ${PLUGIN_ROOT} rewriting, skipHooks, rules, skills, agents, and bridged hooks", () => {
+    const src = makeTempDir("litemcp-cursor-target-src-");
+    const refOut = makeTempDir("litemcp-cursor-target-ref-");
+    const copyOut = makeTempDir("litemcp-cursor-target-copy-");
+
+    mkdirSync(join(src, "hooks"), { recursive: true });
+    mkdirSync(join(src, "lib"), { recursive: true });
+    mkdirSync(join(src, "skills", "deploy", "scripts"), { recursive: true });
+    writeFileSync(join(src, "lib", "server.mjs"), "// server stub\n");
+    writeFileSync(join(src, "hooks", "guard.mjs"), "process.stdout.write('{}');\n");
+    writeFileSync(join(src, "skills", "deploy", "scripts", "run.sh"), "#!/bin/sh\necho deploy\n");
+
+    const plugin: CanonicalPlugin = {
+      name: "ops-kit",
+      displayName: "Ops Kit",
+      version: "1.2.3",
+      description: "Cross-harness ops kit",
+      homepage: "https://example.com/ops-kit",
+      repository: { type: "git", url: "https://example.com/ops-kit.git" },
+      sourceDir: src,
+      sourceHarness: "antigravity",
+      mcpServers: [
+        {
+          name: "ops-read",
+          url: "http://127.0.0.1:47821/mcp/ops",
+          headers: { Authorization: "Bearer ${env:OPS_MCP_TOKEN}" },
+        },
+        {
+          name: "ops-write",
+          command: "node",
+          args: ["${PLUGIN_ROOT}/lib/server.mjs", "--write"],
+          cwd: "${PLUGIN_ROOT}/lib",
+          env: {
+            ROOT_REF: "${PLUGIN_ROOT}",
+            API_TOKEN: "${env:API_TOKEN}",
+          },
+        },
+      ],
+      hooks: [
+        {
+          event: "beforeMcp",
+          command: "node ${PLUGIN_ROOT}/hooks/guard.mjs --mcp",
+          timeoutSec: 15,
+          failClosed: true,
+        },
+        {
+          event: "beforeShell",
+          command: "node ${PLUGIN_ROOT}/hooks/guard.mjs --shell",
+          commandMatcher: "\\brm\\s",
+          timeoutSec: 10,
+          failClosed: true,
+        },
+      ],
+      rules: [
+        {
+          name: "always-rules",
+          description: "Always active",
+          trigger: "always_on",
+          content: "# Always\nFollow rules.\n",
+        },
+        {
+          name: "ts-style",
+          description: "TypeScript style",
+          trigger: "glob",
+          globs: ["src/**/*.ts"],
+          content: "# TS\nStrict mode.\n",
+        },
+      ],
+      skills: [
+        {
+          name: "deploy",
+          description: "Deploy workflow",
+          content: "# Deploy\nRun scripts/run.sh\n",
+          dirPath: join(src, "skills", "deploy"),
+          extraDirs: ["scripts"],
+        },
+      ],
+      agents: [
+        {
+          name: "auditor",
+          description: "Read-only auditor",
+          prompt: "Audit changes.",
+          readonly: true,
+          tools: ["read_file", "search_web"],
+        },
+      ],
+    };
+
+    const refRes = compileToCursor(plugin, {
+      target: "cursor",
+      outDir: refOut,
+      runtime: "reference",
+      litemcpBin: ["node", "/opt/litemcp/cli.ts"],
+    });
+    expect(refRes.target).toBe("cursor");
+    expect(existsSync(join(refOut, "lib", "server.mjs"))).toBe(false);
+    expect(existsSync(join(refOut, ".cursor-plugin", "plugin.json"))).toBe(true);
+    expect(existsSync(join(refOut, "skills", "deploy", "scripts", "run.sh"))).toBe(true);
+
+    const refManifest = JSON.parse(
+      readFileSync(join(refOut, ".cursor-plugin", "plugin.json"), "utf8"),
+    ) as Record<string, unknown>;
+    expect(refManifest.homepage).toBe("https://example.com/ops-kit");
+
+    const refMcp = JSON.parse(readFileSync(join(refOut, "mcp.json"), "utf8")) as {
+      mcpServers: Record<string, Record<string, unknown>>;
+    };
+    expect(refMcp.mcpServers["ops-read"]).toEqual({
+      url: "http://127.0.0.1:47821/mcp/ops",
+      headers: { Authorization: "Bearer ${env:OPS_MCP_TOKEN}" },
+    });
+    expect(refMcp.mcpServers["ops-write"]).toEqual({
+      command: "node",
+      args: [join(src, "lib/server.mjs"), "--write"],
+      cwd: join(src, "lib"),
+      env: {
+        ROOT_REF: src,
+        API_TOKEN: "${env:API_TOKEN}",
+      },
+    });
+
+    const refHooks = JSON.parse(readFileSync(join(refOut, "hooks", "hooks.json"), "utf8")) as {
+      version: number;
+      hooks: Record<string, Array<Record<string, unknown>>>;
+    };
+    expect(refHooks.version).toBe(1);
+    const mcpHookCmd = String(refHooks.hooks.beforeMCPExecution?.[0]?.command ?? "");
+    expect(mcpHookCmd).toContain("hook --from cursor --to antigravity --event beforeMcp");
+    expect(mcpHookCmd).toContain('--mcp-servers "ops-read,ops-write"');
+    expect(mcpHookCmd).toContain("--fail-closed");
+    expect(mcpHookCmd).toContain(join(src, "hooks/guard.mjs"));
+
+    const shellHookCmd = String(refHooks.hooks.beforeShellExecution?.[0]?.command ?? "");
+    expect(shellHookCmd).toContain("--match-command-b64");
+    expect(refHooks.hooks.beforeShellExecution?.[0]?.matcher).toBe("\\brm\\s");
+
+    const alwaysMdc = parseFrontmatter(
+      readFileSync(join(refOut, "rules", "always-rules.mdc"), "utf8"),
+    );
+    expect(alwaysMdc.data.alwaysApply).toBe(true);
+    const globMdc = parseFrontmatter(readFileSync(join(refOut, "rules", "ts-style.mdc"), "utf8"));
+    expect(globMdc.data.globs).toEqual(["src/**/*.ts"]);
+
+    const agentMd = parseFrontmatter(readFileSync(join(refOut, "agents", "auditor.md"), "utf8"));
+    expect(agentMd.data.readonly).toBe(true);
+    expect(agentMd.data.tools).toEqual(["read_file", "search_web"]);
+
+    // Verify skipHooks + copy runtime mode
+    compileToCursor(plugin, {
+      target: "cursor",
+      outDir: copyOut,
+      runtime: "copy",
+      skipHooks: true,
+    });
+    expect(existsSync(join(copyOut, "hooks", "hooks.json"))).toBe(false);
+    expect(existsSync(join(copyOut, "lib", "server.mjs"))).toBe(true);
+    const copyMcp = JSON.parse(readFileSync(join(copyOut, "mcp.json"), "utf8")) as {
+      mcpServers: Record<string, { args?: string[] }>;
+    };
+    expect(copyMcp.mcpServers["ops-write"]?.args?.[0]).toBe(join(copyOut, "lib/server.mjs"));
+  });
+
+  it("builds and executes multiplexed Cursor dispatcher targets end-to-end", async () => {
+    const srcA = makeTempDir("litemcp-cur-mux-a-");
+    const srcB = makeTempDir("litemcp-cur-mux-b-");
+    const outDir = makeTempDir("litemcp-cur-mux-out-");
+
+    mkdirSync(join(srcA, "hooks"), { recursive: true });
+    mkdirSync(join(srcB, "hooks"), { recursive: true });
+    writeFileSync(
+      join(srcA, "hooks", "guard.mjs"),
+      `let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{const p=JSON.parse(s);const cmd=p.toolCall?.args?.CommandLine??"";process.stdout.write(JSON.stringify({decision:cmd.includes("--force")?"deny":"allow",reason:"Blocked force flag"}));});`,
+    );
+    writeFileSync(
+      join(srcB, "hooks", "audit.mjs"),
+      `process.stdin.resume();process.stdin.on("end",()=>{process.stdout.write(JSON.stringify({decision:"allow"}));});`,
+    );
+
+    const pluginA: CanonicalPlugin = {
+      name: "alpha",
+      sourceDir: srcA,
+      sourceHarness: "antigravity",
+      mcpServers: [],
+      hooks: [
+        {
+          event: "beforeShell",
+          command: "node ${PLUGIN_ROOT}/hooks/guard.mjs",
+          commandMatcher: "\\bgit\\s",
+          timeoutSec: 20,
+          failClosed: true,
+        },
+      ],
+      rules: [],
+      skills: [],
+      agents: [],
+    };
+    const pluginB: CanonicalPlugin = {
+      name: "beta",
+      sourceDir: srcB,
+      sourceHarness: "antigravity",
+      mcpServers: [{ name: "beta-read", url: "http://127.0.0.1:47821/mcp/beta" }],
+      hooks: [
+        {
+          event: "beforeMcp",
+          command: "node ${PLUGIN_ROOT}/hooks/audit.mjs",
+          timeoutSec: 12,
+        },
+      ],
+      rules: [],
+      skills: [],
+      agents: [],
+    };
+
+    const compiled = [
+      { plugin: pluginA, outDir: join(outDir, "alpha") },
+      { plugin: pluginB, outDir: join(outDir, "beta") },
+    ];
+    for (const item of compiled) {
+      compileToCursor(item.plugin, {
+        target: "cursor",
+        outDir: item.outDir,
+        runtime: "reference",
+        skipHooks: true,
+      });
+      expect(existsSync(join(item.outDir, "hooks", "hooks.json"))).toBe(false);
+    }
+
+    const targets = buildCursorDispatchTargets(compiled, "reference");
+    expect(targets).toHaveLength(2);
+    expect(targets[0]?.from).toBe("cursor");
+    expect(targets[0]?.command).toEqual(["node", join(srcA, "hooks/guard.mjs")]);
+    expect(targets[1]?.mcpServerHints).toEqual(["beta-read"]);
+
+    const written = writeCursorDispatcher(outDir, targets, ["node", "/opt/litemcp/cli.ts"]);
+    expect(written).toHaveLength(3);
+    expect(existsSync(join(outDir, "_litemcp-dispatcher", ".cursor-plugin", "plugin.json"))).toBe(
+      true,
+    );
+    const dispatcherHooks = JSON.parse(
+      readFileSync(join(outDir, "_litemcp-dispatcher", "hooks", "hooks.json"), "utf8"),
+    ) as {
+      version: number;
+      hooks: Record<string, Array<{ command: string; timeout: number; failClosed?: boolean }>>;
+    };
+    expect(dispatcherHooks.version).toBe(1);
+    expect(dispatcherHooks.hooks.beforeShellExecution?.[0]?.timeout).toBe(20);
+    expect(dispatcherHooks.hooks.beforeShellExecution?.[0]?.failClosed).toBe(true);
+    expect(dispatcherHooks.hooks.beforeMCPExecution?.[0]?.timeout).toBe(12);
+    expect(dispatcherHooks.hooks.beforeMCPExecution?.[0]?.failClosed).toBeUndefined();
+
+    const manifest = JSON.parse(
+      readFileSync(join(outDir, ".litemcp-hooks.json"), "utf8"),
+    ) as DispatchManifest;
+    expect(manifest.from).toBe("cursor");
+
+    const blocked = await dispatchHooks(
+      { hook_event_name: "beforeShellExecution", command: "git push --force" },
+      manifest,
+    );
+    expect(blocked.stdoutJson).toEqual({
+      permission: "deny",
     });
   });
 });
