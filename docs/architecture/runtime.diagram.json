@@ -1,16 +1,26 @@
 {
-  "title": "litemcp - Local Workstation Runtime and Delivery Topology",
+  "title": "litemcp - Canonical Compiler, Hub, and Multi-Harness Runtime",
   "direction": "LR",
   "nodes": [
     {
-      "id": "harnesses",
-      "icon": "onprem.client.Client",
-      "label": "Coding Harnesses (7)"
+      "id": "canonical",
+      "icon": "generic.storage.Storage",
+      "label": "Canonical Suite (.litemcp/)"
     },
     {
       "id": "cli",
       "icon": "programming.language.NodeJS",
-      "label": "CLI and Compiler"
+      "label": "CLI & Adapter Compiler"
+    },
+    {
+      "id": "bundles",
+      "icon": "generic.storage.Storage",
+      "label": "Compiled Target Bundles"
+    },
+    {
+      "id": "harnesses",
+      "icon": "onprem.client.Client",
+      "label": "7 Coding Harnesses"
     },
     {
       "id": "dispatch",
@@ -25,7 +35,7 @@
     {
       "id": "hub",
       "icon": "onprem.compute.Server",
-      "label": "Canonical HTTP Hub"
+      "label": "Unified litemcp serve Hub"
     },
     {
       "id": "oauth_local",
@@ -33,14 +43,9 @@
       "label": "PKCE OAuth Broker"
     },
     {
-      "id": "bundles",
-      "icon": "generic.storage.Storage",
-      "label": "Compiled Bundles"
-    },
-    {
       "id": "tokens",
       "icon": "onprem.security.Vault",
-      "label": "Token and OAuth Cache"
+      "label": "Token & OAuth Cache"
     },
     {
       "id": "remote_mcp",
@@ -68,31 +73,33 @@
       "label": "Local Workstation (127.0.0.1)",
       "clusters": [
         {
-          "label": "Host Clients",
-          "nodes": ["harnesses"]
+          "label": "Authoring & Targets",
+          "nodes": ["canonical", "cli", "bundles", "harnesses"]
         },
         {
           "label": "litemcp Runtime (Node 24+)",
-          "nodes": ["cli", "dispatch", "proxy", "hub", "oauth_local"]
+          "nodes": ["dispatch", "proxy", "hub", "oauth_local"]
         },
         {
-          "label": "Local Storage",
-          "nodes": ["bundles", "tokens"]
+          "label": "Local Credentials",
+          "nodes": ["tokens"]
         }
       ]
     }
   ],
   "edges": [
-    { "from": "cli", "to": "bundles", "label": "Writes manifests" },
-    { "from": "harnesses", "to": "bundles", "label": "Reads plugins" },
+    { "from": "canonical", "to": "cli", "label": "Reads .litemcp/*.json" },
+    { "from": "cli", "to": "bundles", "label": "Writes 7 harness bundles" },
+    { "from": "harnesses", "to": "bundles", "label": "Loads plugins" },
     { "from": "harnesses", "to": "dispatch", "label": "Hook stdin JSON" },
     { "from": "harnesses", "to": "proxy", "label": "Stdio JSON-RPC" },
-    { "from": "harnesses", "to": "hub", "label": "Direct HTTP" },
+    { "from": "harnesses", "to": "hub", "label": "Direct HTTP + Bearer" },
+    { "from": "canonical", "to": "hub", "label": "In-process read handlers" },
     { "from": "proxy", "to": "hub", "label": "HTTP + Bearer" },
-    { "from": "proxy", "to": "tokens", "label": "Reads tokens" },
-    { "from": "hub", "to": "tokens", "label": "Verifies token" },
+    { "from": "proxy", "to": "tokens", "label": "Reads 0600 tokens" },
+    { "from": "hub", "to": "tokens", "label": "Verifies Bearer" },
     { "from": "proxy", "to": "oauth_local", "label": "On 401 OAuth", "style": "dashed" },
-    { "from": "oauth_local", "to": "browser", "label": "PKCE login", "style": "dashed" },
+    { "from": "oauth_local", "to": "browser", "label": "PKCE consent", "style": "dashed" },
     { "from": "proxy", "to": "remote_mcp", "label": "HTTPS + Bearer" },
     { "from": "github", "to": "ci", "label": "verify and release" }
   ]
