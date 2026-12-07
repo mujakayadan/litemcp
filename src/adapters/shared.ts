@@ -379,3 +379,11 @@ export function inferFirstLineDescription(body: string, fallbackName: string): s
     .find(Boolean);
   return line || basename(fallbackName);
 }
+
+/** Normalize a CLI binary specification into `[command, ...prefixArgs]`. */
+export function resolveLitemcpBinParts(litemcpBin?: string | string[] | undefined): string[] {
+  if (Array.isArray(litemcpBin) && litemcpBin.length > 0) {
+    return [...litemcpBin];
+  }
+  return [typeof litemcpBin === "string" && litemcpBin ? litemcpBin : "litemcp"];
+}

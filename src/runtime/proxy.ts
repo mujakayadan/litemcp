@@ -1,6 +1,15 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { createLogger } from "../logger.ts";
@@ -32,6 +41,7 @@ export interface McpProxyOptions {
   autostart?: string | string[] | undefined;
   healthUrl?: string | undefined;
   startupTimeoutMs?: number | undefined;
+  lockDir?: string | undefined;
   oauth?: boolean | undefined;
   oauthOptions?: OAuthClientOptions | undefined;
   env?: Record<string, string | undefined> | undefined;
@@ -192,7 +202,109 @@ function spawnDetachedDaemon(
   return { getFailure: () => failure };
 }
 
-/** Ensure the target HTTP daemon is reachable, spawning `--autostart` once if needed. */
+interface AutostartLockRecord {
+  pid: number;
+  owner: string;
+  createdAt: number;
+}
+
+function autostartLockPath(healthUrl: string, lockDir = tmpdir()): string {
+  const hash = createHash("sha256").update(healthUrl).digest("hex").slice(0, 16);
+  return join(lockDir, `litemcp-autostart-${hash}.lock`);
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function readAutostartLock(lockPath: string): AutostartLockRecord | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(lockPath, "utf8")) as Partial<AutostartLockRecord>;
+    if (
+      typeof raw.pid === "number" &&
+      typeof raw.owner === "string" &&
+      typeof raw.createdAt === "number"
+    ) {
+      return { pid: raw.pid, owner: raw.owner, createdAt: raw.createdAt };
+    }
+  } catch {
+    // Missing or torn lock read handled by caller.
+  }
+  return undefined;
+}
+
+function tryCreateLock(lockPath: string, owner: string): boolean {
+  try {
+    const fd = openSync(lockPath, "wx", 0o600);
+    try {
+      const payload: AutostartLockRecord = {
+        pid: process.pid,
+        owner,
+        createdAt: Date.now(),
+      };
+      writeSync(fd, JSON.stringify(payload), 0, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw err;
+    }
+    return false;
+  }
+}
+
+function tryAcquireAutostartLock(
+  lockPath: string,
+  staleAfterMs: number,
+  lockDir: string,
+): string | undefined {
+  mkdirSync(lockDir, { recursive: true });
+  const owner = randomBytes(8).toString("hex");
+  if (tryCreateLock(lockPath, owner)) return owner;
+
+  const existing = readAutostartLock(lockPath);
+  const age = existing ? Date.now() - existing.createdAt : staleAfterMs;
+  const deadOwner = existing !== undefined && !isPidAlive(existing.pid);
+  if (age >= staleAfterMs || deadOwner) {
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // Another contender already replaced or cleared the stale lock.
+    }
+    if (tryCreateLock(lockPath, owner)) return owner;
+  }
+  return undefined;
+}
+
+function releaseAutostartLock(lockPath: string, owner: string): void {
+  const existing = readAutostartLock(lockPath);
+  if (existing && existing.owner !== owner) return;
+  try {
+    unlinkSync(lockPath);
+  } catch {
+    // Lock already removed.
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Ensure the target HTTP daemon is reachable, coordinating parallel `mcp-proxy` starters via a
+ * per-endpoint exclusive lockfile so only one process spawns `--autostart` on cold start.
+ */
 export async function ensureDaemonReady(
   options: McpProxyOptions,
   state: ProxySessionState = {},
@@ -203,24 +315,47 @@ export async function ensureDaemonReady(
   const fetchImpl = options.fetchImpl ?? fetch;
   const healthUrl = options.healthUrl ?? `${new URL(options.url).origin}/health`;
   const timeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
+  const lockDir = options.lockDir ?? tmpdir();
+  const lockPath = autostartLockPath(healthUrl, lockDir);
 
   state.autostartPromise = (async () => {
     if (await probeHealth(healthUrl, fetchImpl)) return;
-    log.info("Starting local HTTP MCP daemon via --autostart", { healthUrl });
-    const monitor = spawnDetachedDaemon(
-      options.autostart as string | string[],
-      options.env ?? process.env,
-    );
 
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (await probeHealth(healthUrl, fetchImpl)) return;
-      const failure = monitor.getFailure();
-      if (failure) {
-        throw new Error(`${failure} before ${healthUrl} became healthy`);
+      const owner = tryAcquireAutostartLock(lockPath, timeoutMs, lockDir);
+      if (owner) {
+        try {
+          if (await probeHealth(healthUrl, fetchImpl)) return;
+          log.info("Starting local HTTP MCP daemon via --autostart", { healthUrl });
+          const monitor = spawnDetachedDaemon(
+            options.autostart as string | string[],
+            options.env ?? process.env,
+          );
+
+          while (Date.now() < deadline) {
+            if (await probeHealth(healthUrl, fetchImpl)) return;
+            const failure = monitor.getFailure();
+            if (failure) {
+              if (await probeHealth(healthUrl, fetchImpl)) return;
+              throw new Error(`${failure} before ${healthUrl} became healthy`);
+            }
+            await sleep(HEALTH_POLL_INTERVAL_MS);
+          }
+
+          if (await probeHealth(healthUrl, fetchImpl)) return;
+          throw new Error(`Auto-started MCP daemon failed /health readiness within ${timeoutMs}ms`);
+        } finally {
+          releaseAutostartLock(lockPath, owner);
+        }
       }
-      await new Promise((resolve) => setTimeout(resolve, HEALTH_POLL_INTERVAL_MS));
+
+      const jitter = Math.floor(Math.random() * 25);
+      await sleep(Math.min(HEALTH_POLL_INTERVAL_MS + jitter, Math.max(1, deadline - Date.now())));
+      if (await probeHealth(healthUrl, fetchImpl)) return;
     }
+
+    if (await probeHealth(healthUrl, fetchImpl)) return;
     throw new Error(`Auto-started MCP daemon failed /health readiness within ${timeoutMs}ms`);
   })();
 

@@ -168,6 +168,10 @@ export interface CompileOptions {
   stdioEnvProxy?: boolean | undefined;
   /** Optional fallback token file path passed as `--token-file` when `stdioEnvProxy` is enabled. */
   proxyTokenFile?: string | undefined;
+  /** Command string or argument array encoded as `--autostart-b64` on generated `mcp-proxy` entries. */
+  proxyAutostart?: string | string[] | undefined;
+  /** Automatically emit a shell-free `litemcp serve --config <source>` `--autostart-b64` flag for `mcp-proxy` entries. */
+  autostartHub?: boolean | undefined;
 }
 
 export interface CanonicalSuitePluginEntry {

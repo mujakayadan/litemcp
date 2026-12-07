@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,7 +21,12 @@ import {
   readOAuthCache,
   saveCachedToken,
 } from "./oauth.ts";
-import { forwardJsonRpcLine, resolveLocalBearerToken, runMcpProxyStdio } from "./proxy.ts";
+import {
+  ensureDaemonReady,
+  forwardJsonRpcLine,
+  resolveLocalBearerToken,
+  runMcpProxyStdio,
+} from "./proxy.ts";
 
 const CLI_PATH = resolve(import.meta.dirname, "..", "cli.ts");
 const tempDirs: string[] = [];
@@ -467,5 +480,89 @@ describe("mcp-proxy and OAuth 2.1 runtime", () => {
         startupTimeoutMs: 4000,
       }),
     ).rejects.toThrow(/exited with code 2/i);
+  });
+
+  it("coordinates 18 parallel starters via an exclusive lockfile so --autostart spawns only once", async () => {
+    const dir = makeTempDir("litemcp-lock-parallel-");
+    const countDir = join(dir, "spawns");
+    mkdirSync(countDir, { recursive: true });
+    const markerFile = join(dir, "healthy.flag");
+    const spawnScript = join(dir, "spawn-once.mjs");
+    writeFileSync(
+      spawnScript,
+      [
+        'import { writeFileSync } from "node:fs";',
+        'import { join } from "node:path";',
+        `const id = Math.random().toString(36).slice(2);`,
+        `writeFileSync(join(${JSON.stringify(countDir)}, id), "1");`,
+        `setTimeout(() => writeFileSync(${JSON.stringify(markerFile)}, "ok"), 250);`,
+      ].join("\n"),
+    );
+
+    const mockFetch: typeof fetch = async (input) => {
+      const target = typeof input === "string" ? input : input.toString();
+      if (target.endsWith("/health")) {
+        return existsSync(markerFile)
+          ? new Response(JSON.stringify({ pid: 1 }), { status: 200 })
+          : new Response("down", { status: 503 });
+      }
+      if (!existsSync(markerFile)) {
+        const err = new Error("fetch failed");
+        (err as { cause?: unknown }).cause = { code: "ECONNREFUSED" };
+        throw err;
+      }
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const replies = await Promise.all(
+      Array.from({ length: 18 }, (_, i) =>
+        forwardJsonRpcLine(JSON.stringify({ jsonrpc: "2.0", id: i + 1, method: "ping" }), {
+          url: "http://127.0.0.1:49991/mcp/demo",
+          fetchImpl: mockFetch,
+          autostart: [process.execPath, spawnScript],
+          lockDir: dir,
+          startupTimeoutMs: 4000,
+        }),
+      ),
+    );
+
+    expect(replies).toHaveLength(18);
+    expect(readdirSync(countDir)).toHaveLength(1);
+    const remainingLocks = readdirSync(dir).filter((f) => f.endsWith(".lock"));
+    expect(remainingLocks).toHaveLength(0);
+  });
+
+  it("reclaims stale dead-PID startup lockfiles cleanly", async () => {
+    const dir = makeTempDir("litemcp-lock-stale-");
+    const markerFile = join(dir, "healthy.flag");
+    const healthUrl = "http://127.0.0.1:49992/health";
+    const lockName = `litemcp-autostart-${createHash("sha256").update(healthUrl).digest("hex").slice(0, 16)}.lock`;
+    writeFileSync(
+      join(dir, lockName),
+      JSON.stringify({ pid: 9999999, owner: "dead-owner", createdAt: Date.now() }),
+    );
+
+    const mockFetch: typeof fetch = async () =>
+      existsSync(markerFile)
+        ? new Response(JSON.stringify({ pid: 2 }), { status: 200 })
+        : new Response("down", { status: 503 });
+
+    await ensureDaemonReady({
+      url: "http://127.0.0.1:49992/mcp/demo",
+      fetchImpl: mockFetch,
+      autostart: [
+        process.execPath,
+        "-e",
+        `require("node:fs").writeFileSync(${JSON.stringify(markerFile)}, "ok")`,
+      ],
+      lockDir: dir,
+      startupTimeoutMs: 3000,
+    });
+
+    expect(existsSync(markerFile)).toBe(true);
+    expect(existsSync(join(dir, lockName))).toBe(false);
   });
 });
