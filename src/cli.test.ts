@@ -246,7 +246,7 @@ describe("litemcp CLI", () => {
     const compiledMcp = JSON.parse(
       readFileSync(join(autostartOut, "plugin-a", "mcp_config.json"), "utf8"),
     ) as { mcpServers: Record<string, { args?: string[] }> };
-    const alphaArgs = compiledMcp.mcpServers["plugin-a-read"]?.args ?? [];
+    const alphaArgs = compiledMcp.mcpServers.read?.args ?? [];
     const b64Idx = alphaArgs.indexOf("--autostart-b64");
     expect(b64Idx).toBeGreaterThan(-1);
     const decoded = JSON.parse(

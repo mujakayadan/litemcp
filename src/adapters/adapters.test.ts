@@ -6,6 +6,7 @@ import { compilePlugin, readPlugin } from "../compiler.ts";
 import { parseFrontmatter } from "../frontmatter.ts";
 import { type DispatchManifest, dispatchHooks } from "../runtime/dispatch.ts";
 import type { CanonicalPlugin } from "../types.ts";
+import { buildAntigravityDispatchTargets, compileToAntigravity } from "./antigravity.ts";
 import { buildCursorDispatchTargets, compileToCursor, writeCursorDispatcher } from "./cursor.ts";
 
 const tempDirs: string[] = [];
@@ -715,5 +716,53 @@ MODE = "read"
     expect(blocked.stdoutJson).toEqual({
       permission: "deny",
     });
+  });
+
+  it("strips redundant plugin-name prefix from Antigravity MCP server keys so tool names fit the 64-char cap", () => {
+    const src = makeTempDir("litemcp-do-src-");
+    const out = makeTempDir("litemcp-do-out-");
+    const plugin: CanonicalPlugin = {
+      name: "ops-digitalocean",
+      sourceDir: src,
+      sourceHarness: "canonical",
+      mcpServers: [
+        {
+          name: "ops-digitalocean-read",
+          url: "http://127.0.0.1:47821/mcp/digitalocean",
+          headers: { Authorization: "Bearer ${env:OPS_MCP_TOKEN}" },
+        },
+        {
+          name: "ops-digitalocean-write",
+          command: "node",
+          args: ["${PLUGIN_ROOT}/lib/core/run-mcp.ts", "--tier", "write"],
+        },
+      ],
+      hooks: [
+        {
+          event: "beforeMcp",
+          command: "node ${PLUGIN_ROOT}/lib/core/run-guard.ts",
+        },
+      ],
+      rules: [],
+      skills: [],
+      agents: [],
+    };
+
+    compileToAntigravity(plugin, {
+      target: "antigravity",
+      outDir: out,
+      runtime: "reference",
+      stdioEnvProxy: true,
+    });
+    const mcp = JSON.parse(readFileSync(join(out, "mcp_config.json"), "utf8")) as {
+      mcpServers: Record<string, unknown>;
+    };
+    expect(Object.keys(mcp.mcpServers).sort()).toEqual(["read", "write"]);
+    expect(`mcp_${plugin.name}_write_digitalocean_domain_record_create`.length).toBeLessThanOrEqual(
+      64,
+    );
+
+    const targets = buildAntigravityDispatchTargets([{ plugin, outDir: out }], "reference");
+    expect(targets[0]?.mcpServerHints).toEqual(["ops-digitalocean_read", "ops-digitalocean_write"]);
   });
 });

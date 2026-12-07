@@ -412,6 +412,31 @@ function formatBridgePrefix(litemcpBin: string | string[] | undefined): string[]
   return [shellQuote(typeof litemcpBin === "string" && litemcpBin ? litemcpBin : "litemcp")];
 }
 
+function antigravityServerKeyMap(plugin: CanonicalPlugin): Map<string, string> {
+  const prefix = `${plugin.name}-`;
+  const candidates = plugin.mcpServers.map((s) => {
+    const suffix = s.name.startsWith(prefix) ? s.name.slice(prefix.length) : "";
+    return suffix && /^[A-Za-z0-9_-]+$/.test(suffix) ? suffix : s.name;
+  });
+  const counts = new Map<string, number>();
+  for (const key of candidates) counts.set(key, (counts.get(key) ?? 0) + 1);
+
+  const map = new Map<string, string>();
+  plugin.mcpServers.forEach((s, i) => {
+    const candidate = candidates[i] ?? s.name;
+    map.set(s.name, counts.get(candidate) === 1 ? candidate : s.name);
+  });
+  return map;
+}
+
+function antigravityMcpHints(plugin: CanonicalPlugin): string[] {
+  const keys = antigravityServerKeyMap(plugin);
+  return plugin.mcpServers.map((s) => {
+    const compiled = keys.get(s.name) ?? s.name;
+    return compiled !== s.name ? `${plugin.name}_${compiled}` : s.name;
+  });
+}
+
 function buildAntigravityHookCommand(
   plugin: CanonicalPlugin,
   hook: CanonicalHookEntry,
@@ -422,7 +447,7 @@ function buildAntigravityHookCommand(
     return resolveRootTokens(hook.command, runtimeRoot);
   }
 
-  const mcpNames = plugin.mcpServers.map((s) => s.name);
+  const mcpNames = antigravityMcpHints(plugin);
   const bridgeFlags = [
     ...formatBridgePrefix(litemcpBin),
     "hook",
@@ -575,9 +600,11 @@ export function compileToAntigravity(
   filesWritten.push(manifestPath);
 
   if (plugin.mcpServers.length > 0) {
+    const serverKeys = antigravityServerKeyMap(plugin);
     const mcpServers: Record<string, Record<string, unknown>> = {};
     for (const server of plugin.mcpServers) {
-      mcpServers[server.name] = convertMcpServerForAntigravity(
+      const serverKey = serverKeys.get(server.name) ?? server.name;
+      mcpServers[serverKey] = convertMcpServerForAntigravity(
         server,
         runtimeRoot,
         options,
@@ -663,7 +690,7 @@ export function buildAntigravityDispatchTargets(
   const targets: DispatchTarget[] = [];
   for (const { plugin, outDir } of plugins) {
     const runtimeRoot = runtimeMode === "copy" ? outDir : plugin.sourceDir;
-    const mcpNames = plugin.mcpServers.map((s) => s.name);
+    const mcpNames = antigravityMcpHints(plugin);
     for (const hook of plugin.hooks) {
       targets.push({
         pluginName: plugin.name,
