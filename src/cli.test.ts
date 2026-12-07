@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -222,5 +222,41 @@ describe("litemcp CLI", () => {
     const doctorJson = JSON.parse(doctorRes.stdout) as { ok: boolean; counts: { fail: number } };
     expect(doctorJson.ok).toBe(true);
     expect(doctorJson.counts.fail).toBe(0);
+
+    const autostartOut = makeTempDir("litemcp-cli-autostart-out-");
+    const autostartCompile = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        "compile",
+        join(suite, "plugins"),
+        "--to",
+        "antigravity",
+        "--out",
+        autostartOut,
+        "--bridge-self",
+        "--stdio-env-proxy",
+        "--token-file",
+        tokenFile,
+        "--autostart-hub",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(autostartCompile.status).toBe(0);
+    const compiledMcp = JSON.parse(
+      readFileSync(join(autostartOut, "plugin-a", "mcp_config.json"), "utf8"),
+    ) as { mcpServers: Record<string, { args?: string[] }> };
+    const alphaArgs = compiledMcp.mcpServers["plugin-a-read"]?.args ?? [];
+    const b64Idx = alphaArgs.indexOf("--autostart-b64");
+    expect(b64Idx).toBeGreaterThan(-1);
+    const decoded = JSON.parse(
+      Buffer.from(alphaArgs[b64Idx + 1] ?? "", "base64").toString("utf8"),
+    ) as string[];
+    expect(decoded).toContain("serve");
+    expect(decoded).toContain("--config");
+    expect(decoded).toContain("--token-file");
+    expect(decoded).toContain(tokenFile);
+    expect(decoded).toContain("--token-env");
+    expect(decoded).toContain("SHARED_TEST_TOKEN");
   });
 });

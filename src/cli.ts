@@ -57,7 +57,7 @@ function usage(): string {
 
 Usage:
   litemcp inspect <source-dir> [--json]
-  litemcp compile <source-dir> --to <harness> --out <out-dir> [--runtime reference|copy] [--bridge-self | --bridge-cmd <cmd>] [--multiplex] [--stdio-env-proxy] [--token-file <path>] [--registry] [--json]
+  litemcp compile <source-dir> --to <harness> --out <out-dir> [--runtime reference|copy] [--bridge-self | --bridge-cmd <cmd>] [--multiplex] [--stdio-env-proxy] [--token-file <path>] [--autostart <cmd> | --autostart-b64 <b64> | --autostart-hub] [--registry] [--json]
   litemcp hook --from <harness> --to <harness> [--event <canonical-event>] [--plugin-root <dir>] [--mcp-servers a,b] [--match-command <regex> | --match-command-b64 <b64>] [--fail-closed] (-- <command...> | --cmd-b64 <b64>)
   litemcp dispatch --manifest <path> [--event <canonical-event>] [--concurrency <n>]
   litemcp mcp-proxy --url <http-url> [--token-env <ENV>] [--token-file <path>]... [--header <Name=Val>]... [--header-env <Name=ENV>]... [--autostart <cmd> | --autostart-b64 <b64>] [--health-url <url>] [--startup-timeout-ms <ms>] [--oauth] [--oauth-client-id <id>] [--oauth-scope <scope>] [--oauth-timeout-ms <ms>]
@@ -219,6 +219,15 @@ async function runCompile(args: ParsedArgs): Promise<void> {
         ? bridgeCmd
         : undefined;
 
+  const autostartHub = args.flags.get("autostart-hub") === true;
+  const autostartB64 = stringFlag(args.flags, "autostart-b64");
+  const autostartRaw = autostartB64
+    ? decodeBase64(autostartB64)
+    : stringFlag(args.flags, "autostart");
+  if (autostartHub && autostartRaw) {
+    throw new Error("compile cannot combine --autostart-hub with --autostart or --autostart-b64");
+  }
+
   const { compileSuite } = await import("./compiler.ts");
   const suiteResult = compileSuite(sourceDir, {
     target,
@@ -229,6 +238,8 @@ async function runCompile(args: ParsedArgs): Promise<void> {
     writeRegistry: args.flags.get("registry") === true,
     stdioEnvProxy: args.flags.get("stdio-env-proxy") === true,
     proxyTokenFile: stringFlag(args.flags, "token-file"),
+    proxyAutostart: parseAutostartSpec(autostartRaw),
+    autostartHub,
   });
 
   if (args.flags.get("json") === true) {
@@ -246,6 +257,27 @@ async function runCompile(args: ParsedArgs): Promise<void> {
 
 function decodeBase64(value: string): string {
   return Buffer.from(value, "base64").toString("utf8");
+}
+
+function parseAutostartSpec(raw: string | undefined): string | string[] | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (
+        Array.isArray(parsed) &&
+        parsed.length > 0 &&
+        parsed.every((item): item is string => typeof item === "string" && item.length > 0)
+      ) {
+        return parsed;
+      }
+    } catch {
+      // Fall through to treating as a shell command string when not a JSON string array.
+    }
+  }
+  return raw;
 }
 
 async function runHookCommand(args: ParsedArgs): Promise<void> {
@@ -317,7 +349,10 @@ async function runMcpProxyCommand(args: ParsedArgs): Promise<void> {
   }
 
   const autostartB64 = stringFlag(args.flags, "autostart-b64");
-  const autostart = autostartB64 ? decodeBase64(autostartB64) : stringFlag(args.flags, "autostart");
+  const autostartRaw = autostartB64
+    ? decodeBase64(autostartB64)
+    : stringFlag(args.flags, "autostart");
+  const autostart = parseAutostartSpec(autostartRaw);
   const startupRaw = stringFlag(args.flags, "startup-timeout-ms");
   const oauthTimeoutRaw = stringFlag(args.flags, "oauth-timeout-ms");
 

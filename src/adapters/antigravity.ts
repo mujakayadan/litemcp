@@ -29,6 +29,7 @@ import {
   readJsonObject,
   readSkillsDirectory,
   resolveCwdPath,
+  resolveLitemcpBinParts,
   resolveRootTokens,
   toReadableTitle,
   writeJsonFile,
@@ -303,18 +304,24 @@ function tryBuildStdioEnvProxyEntry(
     tokenEnv = server.variables[0]?.name;
   }
 
-  const binParts =
-    Array.isArray(options.litemcpBin) && options.litemcpBin.length > 0
-      ? options.litemcpBin
-      : [
-          typeof options.litemcpBin === "string" && options.litemcpBin
-            ? options.litemcpBin
-            : "litemcp",
-        ];
+  const binParts = resolveLitemcpBinParts(options.litemcpBin);
   const command = binParts[0] ?? "litemcp";
   const args = [...binParts.slice(1), "mcp-proxy", "--url", server.url];
   if (tokenEnv) args.push("--token-env", tokenEnv);
   if (options.proxyTokenFile) args.push("--token-file", options.proxyTokenFile);
+  if (options.proxyAutostart) {
+    let encodedSource: string;
+    if (Array.isArray(options.proxyAutostart)) {
+      const cmdArgs = [...options.proxyAutostart];
+      if (options.autostartHub && tokenEnv && !cmdArgs.includes("--token-env")) {
+        cmdArgs.push("--token-env", tokenEnv);
+      }
+      encodedSource = JSON.stringify(cmdArgs);
+    } else {
+      encodedSource = options.proxyAutostart;
+    }
+    args.push("--autostart-b64", Buffer.from(encodedSource, "utf8").toString("base64"));
+  }
   for (const mapping of headerEnvs) args.push("--header-env", mapping);
   for (const pair of staticHeaders) args.push("--header", pair);
 

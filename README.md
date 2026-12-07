@@ -156,14 +156,15 @@ const suite = compileSuite("/path/to/marketplace", {
   - `--multiplex`: when targeting `antigravity` or `cursor`, emit a single-process `_litemcp-dispatcher` plugin and `.litemcp-hooks.json` manifest instead of per-plugin hook files.
   - `--stdio-env-proxy`: when targeting `antigravity`, rewrite remote env-gated HTTP MCP servers to stdio `litemcp mcp-proxy` commands instead of declaring `variables`.
   - `--token-file <path>`: optional fallback token file passed as `--token-file` when `--stdio-env-proxy` is enabled.
+  - `--autostart <cmd>` / `--autostart-b64 <b64>` / `--autostart-hub`: emit `--autostart-b64` on `--stdio-env-proxy` entries (`--autostart-hub` builds a shell-free `litemcp serve --config <source-dir>` command).
   - `--registry`: when targeting `antigravity`, emit `plugins.json` in `--out`.
   - `--json`: machine-readable JSON output on stdout.
 - `litemcp dispatch --manifest <path> [--event <event>] [--concurrency <n>]`: execute all matching hook targets from a multiplexed `.litemcp-hooks.json` manifest in one process.
-- `litemcp mcp-proxy --url <http-url> [options]`: bridge stdio JSON-RPC to Streamable HTTP with token discovery, detached `--autostart`, and centralized OAuth 2.1 PKCE browser login on upstream `401` challenges.
+- `litemcp mcp-proxy --url <http-url> [options]`: bridge stdio JSON-RPC to Streamable HTTP with token discovery, single-flight lockfile-coordinated `--autostart`, and centralized OAuth 2.1 PKCE browser login on upstream `401` challenges.
   - `--token-env <ENV>`: environment variable holding the Bearer token (checked before `--token-file`).
   - `--token-file <path>`: repeatable owner-only (`0600`) fallback token file path (`~/` supported).
   - `--header <Name=Val>` / `--header-env <Name=ENV>`: additional static or env-sourced request headers.
-  - `--autostart <cmd>` / `--autostart-b64 <b64>`: command spawned detached when `/health` refuses connection (`--health-url`, `--startup-timeout-ms`).
+  - `--autostart <cmd>` / `--autostart-b64 <b64>`: shell command or base64-encoded JSON argv array spawned detached (once per endpoint via an exclusive lockfile) when `/health` refuses connection (`--health-url`, `--startup-timeout-ms`).
   - `--oauth`, `--oauth-client-id <id>`, `--oauth-scope <scope>`, `--oauth-timeout-ms <ms>`: enable centralized loopback OAuth 2.1 PKCE authentication with `0600` token caching.
 - `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>]`: host a canonical loopback (`127.0.0.1`) Streamable HTTP MCP hub (`/mcp/<server>`, `/health`, `/shutdown`) serving `.litemcp/suite.json` `hub.entry` read-tier handlers plus stdio backends from a plugin suite or JSON MCP config.
 - `litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>] [--json]`: verify Node.js version, compiled manifests, dispatcher target scripts, token sources, and HTTP `/health` reachability.

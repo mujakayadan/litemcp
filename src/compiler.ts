@@ -34,7 +34,7 @@ import {
   readGeminiCliPlugin,
 } from "./adapters/gemini.ts";
 import { compileToOpenCode, isOpenCodePluginDir, readOpenCodePlugin } from "./adapters/opencode.ts";
-import { writeJsonFile } from "./adapters/shared.ts";
+import { resolveLitemcpBinParts, writeJsonFile } from "./adapters/shared.ts";
 import type { CanonicalPlugin, CompileOptions, CompileResult, HarnessId } from "./types.ts";
 
 export interface PluginInspection {
@@ -186,10 +186,26 @@ export function compileSuite(
     throw new Error(`No plugins found in ${resolve(sourcePath)}`);
   }
 
-  const outDir = resolve(options.outDir);
-  const runtimeMode = options.runtime ?? (options.target === "antigravity" ? "reference" : "copy");
+  const effectiveOptions: typeof options =
+    options.autostartHub && !options.proxyAutostart
+      ? {
+          ...options,
+          proxyAutostart: [
+            ...resolveLitemcpBinParts(options.litemcpBin),
+            "serve",
+            "--config",
+            resolve(sourcePath),
+            ...(options.proxyTokenFile ? ["--token-file", options.proxyTokenFile] : []),
+          ],
+        }
+      : options;
+
+  const outDir = resolve(effectiveOptions.outDir);
+  const runtimeMode =
+    effectiveOptions.runtime ?? (effectiveOptions.target === "antigravity" ? "reference" : "copy");
   const useMultiplex =
-    (options.target === "antigravity" || options.target === "cursor") && options.multiplex === true;
+    (effectiveOptions.target === "antigravity" || effectiveOptions.target === "cursor") &&
+    effectiveOptions.multiplex === true;
   const compiledPlugins: Array<{ plugin: CanonicalPlugin; outDir: string }> = [];
   const results: CompileResult[] = [];
   for (const pluginDir of pluginDirs) {
@@ -201,10 +217,10 @@ export function compileSuite(
     compiledPlugins.push({ plugin, outDir: pluginOutDir });
     results.push(
       compilePlugin(plugin, {
-        ...options,
+        ...effectiveOptions,
         runtime: runtimeMode,
         outDir: pluginOutDir,
-        skipHooks: useMultiplex || options.skipHooks,
+        skipHooks: useMultiplex || effectiveOptions.skipHooks,
       }),
     );
   }
