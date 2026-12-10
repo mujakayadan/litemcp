@@ -1,4 +1,7 @@
 import { readFileSync } from "node:fs";
+import { evaluateBuiltinHook } from "../hooks/builtins.ts";
+import type { BuiltinHookId } from "../hooks/types.ts";
+import { createLogger } from "../logger.ts";
 import type {
   CanonicalHookEvent,
   CanonicalHookInput,
@@ -10,14 +13,20 @@ import { evaluateBridgeTarget, parseJsonObject, readStdinText } from "./hook.ts"
 import { normalizeHookInput } from "./normalize.ts";
 import { type FormattedHookOutput, formatHookOutput } from "./serialize.ts";
 
+const log = createLogger("litemcp:dispatch");
+
 export interface DispatchTarget {
+  id?: string | undefined;
   pluginName: string;
   from: HarnessId;
   to: HarnessId;
   event: CanonicalHookEvent;
   pluginRoot: string;
-  command: string[];
+  command?: string[] | undefined;
+  builtin?: BuiltinHookId | undefined;
+  builtinConfig?: Record<string, unknown> | undefined;
   commandMatcher?: string | undefined;
+  toolMatcher?: string | undefined;
   mcpServerHints?: string[] | undefined;
   failClosed?: boolean | undefined;
   timeoutMs?: number | undefined;
@@ -64,11 +73,24 @@ function mcpTargetMatchesServer(
   });
 }
 
-function targetMatchesInput(target: DispatchTarget, input: CanonicalHookInput): boolean {
+function isBlockingEvent(event: CanonicalHookEvent): boolean {
+  return (
+    event === "beforeShell" ||
+    event === "beforeMcp" ||
+    event === "preToolUse" ||
+    event === "beforePrompt"
+  );
+}
+
+export function targetMatchesInput(target: DispatchTarget, input: CanonicalHookInput): boolean {
   if (target.event !== input.event) return false;
   if ((input.event === "beforeShell" || input.event === "afterShell") && target.commandMatcher) {
     const re = new RegExp(target.commandMatcher);
     if (!re.test(input.command ?? "")) return false;
+  }
+  if (target.toolMatcher) {
+    const re = new RegExp(target.toolMatcher);
+    if (!re.test(input.toolName ?? "")) return false;
   }
   if (input.event === "beforeMcp" || input.event === "afterMcp") {
     return mcpTargetMatchesServer(target.mcpServerHints, input.mcpServer);
@@ -167,8 +189,47 @@ export async function dispatchHooks(
   }
 
   const concurrency = Math.max(1, options.concurrency ?? 4);
-  const evaluations = await runBounded(matching, concurrency, (target) =>
-    evaluateBridgeTarget(rawInput, {
+  const evaluations = await runBounded(matching, concurrency, async (target) => {
+    if (target.builtin) {
+      try {
+        const result = await evaluateBuiltinHook(target.builtin, input, target.builtinConfig);
+        return { input, result };
+      } catch (err) {
+        const error = err as Error;
+        log.error(error.message, {
+          builtin: target.builtin,
+          event: input.event,
+          harness: input.harness,
+        });
+        if (target.failClosed && isBlockingEvent(input.event)) {
+          return {
+            input,
+            result: {
+              decision: "deny",
+              continue: false,
+              reason: `Built-in hook "${target.builtin}" failed closed: ${error.message}`,
+            } satisfies CanonicalHookResult,
+          };
+        }
+        return { input, result: {} satisfies CanonicalHookResult };
+      }
+    }
+
+    if (!target.command || target.command.length === 0) {
+      if (target.failClosed && isBlockingEvent(input.event)) {
+        return {
+          input,
+          result: {
+            decision: "deny",
+            continue: false,
+            reason: "Hook target failed closed: missing command and builtin.",
+          } satisfies CanonicalHookResult,
+        };
+      }
+      return { input, result: {} satisfies CanonicalHookResult };
+    }
+
+    return evaluateBridgeTarget(rawInput, {
       from: target.from,
       to: target.to,
       event: target.event,
@@ -178,8 +239,8 @@ export async function dispatchHooks(
       failClosed: target.failClosed,
       timeoutMs: target.timeoutMs,
       command: target.command,
-    }),
-  );
+    });
+  });
 
   const merged = mergeHookResults(evaluations.map((e) => e.result));
   return formatHookOutput(input.harness, input.event, merged, input);
