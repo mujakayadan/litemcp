@@ -33,6 +33,16 @@ node ./src/cli.ts hooks list .
 node ./src/cli.ts hooks test . --event beforeShell --command "git commit --no-verify -m x"
 ```
 
+Decentralized package registry & lockfile workflow:
+
+```sh
+node ./src/cli.ts publish-index ~/code/tickit --out ~/code/tickit/registry/index.json
+node ./src/cli.ts add ops-scaffold@^1.0.0 . --registry tickit=~/code/tickit/registry/index.json
+node ./src/cli.ts install . --frozen-lockfile --to cursor --out ./dist/cursor
+node ./src/cli.ts graph .
+node ./src/cli.ts audit .
+```
+
 ## Rollback
 
 - **Code regression in `dev`:** Open a revert PR targeting `dev` (`git revert <sha>`) and merge once `verify` passes on both Ubuntu and Windows.

@@ -397,6 +397,7 @@ erDiagram
 | [0006](docs/adr/0006-on-disk-canonical-manifest-format.md) | On-disk canonical manifest format (`.litemcp/plugin.json` and `.litemcp/suite.json`) | Accepted |
 | [0007](docs/adr/0007-unified-in-process-and-stdio-mcp-hub.md) | Unified in-process and stdio loopback HTTP MCP hub (`litemcp serve`) | Accepted |
 | [0008](docs/adr/0008-standalone-repo-hooks-and-builtins.md) | Standalone repository hooks (`litemcp hooks`) and in-process built-in guards | Accepted |
+| [0009](docs/adr/0009-decentralized-package-registry-and-dag-lockfile.md) | Decentralized package registry, flat DAG resolver, and content-addressed lockfile (`litemcp.json` / `litemcp.lock`) | Accepted |
 
 ## 18. Risks
 

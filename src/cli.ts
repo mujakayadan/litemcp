@@ -7,6 +7,16 @@ import { initStandaloneHooksConfig } from "./hooks/config.ts";
 import { installRepoHooks, listRepoHooks, uninstallRepoHooks } from "./hooks/install.ts";
 import { testRepoHooks } from "./hooks/test-runner.ts";
 import { createLogger, type Logger } from "./logger.ts";
+import {
+  addDependency,
+  formatDependencyGraph,
+  inspectDependencyGraph,
+  installDependencies,
+  removeDependency,
+  runWorkspaceAudit,
+} from "./registry/manager.ts";
+import { buildSparseIndex } from "./registry/store.ts";
+import type { RegistryConfig } from "./registry/types.ts";
 import { runHookDispatchCli } from "./runtime/dispatch.ts";
 import { runHookBridgeCli } from "./runtime/hook.ts";
 import { type HeaderEnvMapping, runMcpProxyStdio } from "./runtime/proxy.ts";
@@ -71,6 +81,12 @@ Usage:
   litemcp hooks uninstall [repo-dir] [--harnesses a,b] [--dry-run] [--json]
   litemcp hooks list [repo-dir] [--config <path>] [--json]
   litemcp hooks test [repo-dir] --event <canonical-event> [--command <cmd>] [--path <file>] [--tool <name>] [--fixture <json-file>] [--config <path>] [--harness <harness>] [--json]
+  litemcp add <spec> [workspace-dir] [--name <pkg>] [--registry <name=url>]... [--json]
+  litemcp remove <name> [workspace-dir] [--json]
+  litemcp install [workspace-dir] [--frozen-lockfile] [--to <harness>] [--out <dir>] [--multiplex] [--json]
+  litemcp graph [workspace-dir] [--json]
+  litemcp audit [workspace-dir] [--json]
+  litemcp publish-index <suite-dir> [--out <path>] [--name <name>] [--git-url <url>] [--git-ref <sha>] [--json]
 `;
 }
 
@@ -593,6 +609,113 @@ async function runHooksCommand(args: ParsedArgs): Promise<void> {
   }
 }
 
+async function runAddCommand(args: ParsedArgs): Promise<void> {
+  const spec = args.positional[1];
+  if (!spec) throw new Error("add requires <spec>");
+  const workspaceDir = args.positional[2] ?? process.cwd();
+  const registries: Record<string, RegistryConfig> = {};
+  for (const item of multiFlag(args.multiFlags, "registry")) {
+    const [name, url] = splitKeyValuePair(item, "--registry");
+    registries[name] = { type: "sparse-index", url };
+  }
+  const result = await addDependency(workspaceDir, spec, {
+    name: stringFlag(args.flags, "name"),
+    registries: Object.keys(registries).length > 0 ? registries : undefined,
+  });
+  if (args.flags.get("json") === true) {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
+  process.stdout.write(
+    `Added ${result.added.name} (${result.added.range}); resolved ${result.graph.order.length} package(s) -> ${result.lockfilePath}\n`,
+  );
+  for (const esc of result.escalations) {
+    process.stdout.write(`  [${esc.severity.toUpperCase()}] ${esc.message}\n`);
+  }
+}
+
+async function runRemoveCommand(args: ParsedArgs): Promise<void> {
+  const name = args.positional[1];
+  if (!name) throw new Error("remove requires <name>");
+  const workspaceDir = args.positional[2] ?? process.cwd();
+  const result = await removeDependency(workspaceDir, name);
+  if (args.flags.get("json") === true) {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
+  process.stdout.write(
+    `Removed ${result.removed}; ${result.graph.order.length} package(s) remain in ${result.lockfilePath}\n`,
+  );
+}
+
+async function runInstallCommand(args: ParsedArgs): Promise<void> {
+  const workspaceDir = args.positional[1] ?? process.cwd();
+  const toRaw = stringFlag(args.flags, "to");
+  const outDir = stringFlag(args.flags, "out");
+  const to = toRaw ? parseHarnessesCsv(toRaw) : undefined;
+  if (to && !outDir) {
+    throw new Error("install --to requires --out <dir>");
+  }
+  const result = await installDependencies(workspaceDir, {
+    frozenLockfile: args.flags.get("frozen-lockfile") === true,
+    to,
+    outDir,
+    multiplex: args.flags.get("multiplex") === true,
+  });
+  if (args.flags.get("json") === true) {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
+  process.stdout.write(
+    `Installed ${result.graph.order.length} package(s) (${result.frozenLockfile ? "frozen" : "resolved"}) -> ${result.lockfilePath}\n`,
+  );
+}
+
+async function runGraphCommand(args: ParsedArgs): Promise<void> {
+  const workspaceDir = args.positional[1] ?? process.cwd();
+  const graph = await inspectDependencyGraph(workspaceDir);
+  if (args.flags.get("json") === true) {
+    process.stdout.write(`${JSON.stringify(graph, null, 2)}\n`);
+    return;
+  }
+  process.stdout.write(formatDependencyGraph(graph));
+}
+
+async function runAuditCommand(args: ParsedArgs): Promise<void> {
+  const workspaceDir = args.positional[1] ?? process.cwd();
+  const report = runWorkspaceAudit(workspaceDir);
+  if (args.flags.get("json") === true) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    process.stdout.write(`Audited ${report.checkedPackages} package(s): ok=${report.ok}\n`);
+    for (const esc of report.escalations) {
+      process.stdout.write(`  [${esc.severity.toUpperCase()}] ${esc.message}\n`);
+    }
+  }
+  if (!report.ok) {
+    process.exitCode = 1;
+  }
+}
+
+async function runPublishIndexCommand(args: ParsedArgs): Promise<void> {
+  const suiteDir = args.positional[1];
+  if (!suiteDir) throw new Error("publish-index requires <suite-dir>");
+  const outPath = stringFlag(args.flags, "out");
+  const index = buildSparseIndex(suiteDir, {
+    name: stringFlag(args.flags, "name"),
+    gitUrl: stringFlag(args.flags, "git-url"),
+    gitRef: stringFlag(args.flags, "git-ref"),
+    outPath,
+  });
+  if (args.flags.get("json") === true || !outPath) {
+    process.stdout.write(`${JSON.stringify(index, null, 2)}\n`);
+    return;
+  }
+  process.stdout.write(
+    `Published sparse index "${index.name}" (${Object.keys(index.packages).length} packages) -> ${resolve(outPath)}\n`,
+  );
+}
+
 async function main(): Promise<void> {
   const args = parseCliArgs(process.argv.slice(2));
   const subcommand = args.positional[0];
@@ -626,6 +749,24 @@ async function main(): Promise<void> {
       return;
     case "hooks":
       await runHooksCommand(args);
+      return;
+    case "add":
+      await runAddCommand(args);
+      return;
+    case "remove":
+      await runRemoveCommand(args);
+      return;
+    case "install":
+      await runInstallCommand(args);
+      return;
+    case "graph":
+      await runGraphCommand(args);
+      return;
+    case "audit":
+      await runAuditCommand(args);
+      return;
+    case "publish-index":
+      await runPublishIndexCommand(args);
       return;
     default:
       throw new Error(`Unknown subcommand "${subcommand}".\n\n${usage()}`);
