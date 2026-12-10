@@ -61,7 +61,7 @@ Usage:
   litemcp hook --from <harness> --to <harness> [--event <canonical-event>] [--plugin-root <dir>] [--mcp-servers a,b] [--match-command <regex> | --match-command-b64 <b64>] [--fail-closed] (-- <command...> | --cmd-b64 <b64>)
   litemcp dispatch --manifest <path> [--event <canonical-event>] [--concurrency <n>]
   litemcp mcp-proxy --url <http-url> [--token-env <ENV>] [--token-file <path>]... [--header <Name=Val>]... [--header-env <Name=ENV>]... [--autostart <cmd> | --autostart-b64 <b64>] [--health-url <url>] [--startup-timeout-ms <ms>] [--oauth] [--oauth-client-id <id>] [--oauth-scope <scope>] [--oauth-timeout-ms <ms>]
-  litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>]
+  litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>]
   litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>]... [--json]
 `;
 }
@@ -378,11 +378,15 @@ async function runServeCommand(args: ParsedArgs): Promise<void> {
   const configPath = stringFlag(args.flags, "config");
   if (!configPath) throw new Error("serve requires --config <path>");
   const portRaw = stringFlag(args.flags, "port");
+  const relayTokenEnv = stringFlag(args.flags, "relay-token-env");
+  const relayToken = relayTokenEnv ? process.env[relayTokenEnv]?.trim() : undefined;
   await runServeCli({
     configPath,
     port: portRaw ? Number(portRaw) : undefined,
     tokenEnv: stringFlag(args.flags, "token-env"),
     tokenFile: stringFlag(args.flags, "token-file"),
+    relayUrl: stringFlag(args.flags, "relay"),
+    relayToken,
   });
 }
 

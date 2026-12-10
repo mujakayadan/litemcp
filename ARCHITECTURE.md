@@ -286,17 +286,21 @@ erDiagram
   - `litemcp hook --from <harness> --to <harness> [--event <event>] [--plugin-root <dir>] [--mcp-servers a,b] [--match-command <re> | --match-command-b64 <b64>] [--fail-closed] (-- <cmd...> | --cmd-b64 <b64>)`
   - `litemcp dispatch --manifest <path> [--event <event>] [--concurrency <n>]`
   - `litemcp mcp-proxy --url <http-url> [--token-env <ENV>] [--token-file <path>] [--header <k=v>] [--header-env <Name=VAR>] [--autostart <cmd> | --autostart-b64 <b64>] [--health-url <url>] [--startup-timeout-ms <ms>] [--oauth] [--oauth-client-id <id>] [--oauth-scope <scope>] [--oauth-timeout-ms <ms>]`
-  - `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>]`
+  - `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>]`
   - `litemcp doctor [--dir <compiled-dir>] [--probe-url <http-url>] [--json]`
 - **Loopback HTTP endpoints (`litemcp serve`):**
-  - `GET /health` -> `200 { pid, port, servers }` (loopback host required, unauthenticated health check with non-sensitive metadata)
+  - `GET /health` -> `200 { pid, port, servers, events: { lastSeq, subscribers } }` (loopback host required, unauthenticated health check with non-sensitive metadata)
   - `POST /mcp/<server>` -> `200` JSON-RPC response or `202` empty batch notification ack (`Authorization: Bearer <token>` required)
+  - `POST /events` / `GET /events` -> publish or list bounded hub events (`Authorization: Bearer <token>` required)
+  - `GET /events/wait` -> blocking event waiter (`?topic=...&afterSeq=...&timeoutMs=...`, `Authorization: Bearer <token>` required)
+  - `GET /events/stream` -> Server-Sent Events stream (`?topic=...&afterSeq=...` or `Last-Event-ID`, `Authorization: Bearer <token>` required)
+  - `POST /webhooks/<github|vercel|digitalocean>` -> HMAC-verified webhook ingestion into the event bus (opt-in via `LITEMCP_WEBHOOK_SECRET_<PROVIDER>`; returns `404` when unconfigured and `401` on signature mismatch)
   - `POST /shutdown` -> `200 { ok: true }` (`Authorization: Bearer <token>` required)
 - **TypeScript Library API (`src/index.ts`):** Exports all readers, compilers, hook/dispatch helpers, proxy/serve runtime primitives, `runDoctor`, and canonical types.
 
 ## 10. Security
 
-- **Authentication and authorization:** Every `POST` request to `litemcp serve` validates `Authorization: Bearer <token>` using `crypto.timingSafeEqual` over UTF-8 byte buffers of matched length.
+- **Authentication and authorization:** Every `/mcp/*`, `/events*`, and `/shutdown` request to `litemcp serve` validates `Authorization: Bearer <token>` using `crypto.timingSafeEqual` over UTF-8 byte buffers of matched length. Webhook routes (`/webhooks/<provider>`) verify provider HMAC signatures with `crypto.timingSafeEqual` over raw bytes and fail closed (`404`) when unconfigured.
 - **Secrets management:** Bearer tokens and OAuth tokens are resolved exclusively from `process.env` or owner-only (`0600`) token files at runtime. Compiled manifests (`mcp_config.json`, `.mcp.json`, `config.toml`) never receive secret values.
 - **Network controls:** Loopback HTTP servers (`litemcp serve` and the PKCE OAuth callback server) bind strictly to `127.0.0.1`, reject browser `Origin: http(s)://*` requests (`403 Forbidden`), and require `Host` matching `127.0.0.1:<port>` or `localhost:<port>` to prevent DNS-rebinding attacks.
 - **Subprocess and input hygiene:** Child hooks and proxy autostart commands pass explicit argv arrays where possible or base64-encoded command strings without unescaped shell interpolation; malformed JSON returns JSON-RPC `-32700 Parse error`.
