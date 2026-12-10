@@ -22,6 +22,17 @@ import {
 import { discoverPlugins, readPlugin } from "../compiler.ts";
 import { createLogger } from "../logger.ts";
 import type { CanonicalMcpServer } from "../types.ts";
+import {
+  EventBus,
+  type HubEvent,
+  isValidTopicFilter,
+  isWebhookProvider,
+  normalizeWebhookEvent,
+  type RelayClientHandle,
+  startEventRelayClient,
+  verifyWebhookSignature,
+  type WebhookSecrets,
+} from "./events.ts";
 import { expandHomePath } from "./proxy.ts";
 
 const log = createLogger("litemcp:serve");
@@ -48,6 +59,10 @@ export interface ServeHubOptions {
   backends?: StdioBackendSpec[] | undefined;
   handlers?: Record<string, RpcHandler> | undefined;
   requestTimeoutMs?: number | undefined;
+  eventBus?: EventBus | undefined;
+  webhookSecrets?: WebhookSecrets | undefined;
+  relayUrl?: string | undefined;
+  relayToken?: string | undefined;
   onShutdown?: (() => void) | undefined;
 }
 
@@ -498,22 +513,37 @@ export async function loadServeHandlersAndBackends(configPath: string): Promise<
   return { handlers, backends, portEnv, tokenFile };
 }
 
-function readHttpBody(req: IncomingMessage): Promise<string> {
+function readHttpBodyBuffer(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Buffer> {
   return new Promise((resolveBody, rejectBody) => {
     let bytes = 0;
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
-      if (bytes > MAX_BODY_BYTES) {
+      if (bytes > maxBytes) {
         rejectBody(new Error("Request body exceeds 1 MB limit"));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
+    req.on("end", () => resolveBody(Buffer.concat(chunks)));
     req.on("error", rejectBody);
   });
+}
+
+async function readHttpBody(req: IncomingMessage): Promise<string> {
+  return (await readHttpBodyBuffer(req)).toString("utf8");
+}
+
+function parseOptionalInt(raw: string | null): number | undefined {
+  if (raw === null || raw.trim() === "") return undefined;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function writeSseEvent(res: ServerResponse, event: HubEvent): void {
+  if (res.writableEnded || res.destroyed) return;
+  res.write(`id: ${event.seq}\nevent: ${event.topic}\ndata: ${JSON.stringify(event)}\n\n`);
 }
 
 function sendJson(
@@ -539,12 +569,24 @@ export interface ServeHubHandle {
   server: Server;
   close(): Promise<void>;
   serverNames: string[];
+  events: EventBus;
 }
 
 /** Create the canonical loopback Streamable HTTP MCP hub hosting stdio or handler backends. */
 export function createServeHub(options: ServeHubOptions): ServeHubHandle {
   const backends = new Map<string, StdioMcpBackend>();
   const handlers = new Map<string, RpcHandler>();
+  const eventBus = options.eventBus ?? new EventBus();
+  const webhookSecrets = options.webhookSecrets ?? {};
+  const sseClients = new Set<ServerResponse>();
+  let relayClient: RelayClientHandle | undefined;
+  if (options.relayUrl) {
+    relayClient = startEventRelayClient({
+      url: options.relayUrl,
+      token: options.relayToken,
+      bus: eventBus,
+    });
+  }
 
   for (const [name, handler] of Object.entries(options.handlers ?? {})) {
     assertValidRouteName(name, "handlers");
@@ -614,6 +656,17 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
   };
 
   const closeAll = async (): Promise<void> => {
+    relayClient?.close();
+    relayClient = undefined;
+    eventBus.close();
+    for (const sse of sseClients) {
+      try {
+        sse.end();
+      } catch {
+        // Ignore teardown errors on already-closed SSE sockets.
+      }
+    }
+    sseClients.clear();
     for (const backend of backends.values()) {
       backend.close();
     }
@@ -629,13 +682,71 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
       return;
     }
 
-    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    const path = reqUrl.pathname;
     if (req.method === "GET" && path === "/health") {
       sendJson(res, 200, {
         pid: process.pid,
         port: req.socket.localPort,
         servers: [...handlers.keys()],
+        events: {
+          lastSeq: eventBus.lastSeq,
+          subscribers: eventBus.subscriberCount,
+        },
       });
+      return;
+    }
+
+    const webhookMatch = /^\/webhooks\/([a-z0-9_-]+)$/i.exec(path);
+    if (webhookMatch) {
+      if (req.method !== "POST") {
+        refuse(req, res, 405, "method not allowed", { allow: "POST" });
+        return;
+      }
+      const providerRaw = (webhookMatch[1] ?? "").toLowerCase();
+      if (!isWebhookProvider(providerRaw)) {
+        refuse(req, res, 404, "unknown webhook provider");
+        return;
+      }
+      const secret = webhookSecrets[providerRaw];
+      if (!secret) {
+        refuse(req, res, 404, "webhook not configured");
+        return;
+      }
+      let rawBuf: Buffer;
+      try {
+        rawBuf = await readHttpBodyBuffer(req);
+      } catch (err) {
+        sendJson(res, 413, { error: err instanceof Error ? err.message : "payload too large" });
+        return;
+      }
+      if (!verifyWebhookSignature(providerRaw, rawBuf, req.headers, secret)) {
+        refuse(req, res, 401, "invalid webhook signature");
+        return;
+      }
+      let parsedWebhook: unknown;
+      try {
+        parsedWebhook = JSON.parse(rawBuf.toString("utf8"));
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON payload" });
+        return;
+      }
+      if (
+        typeof parsedWebhook !== "object" ||
+        parsedWebhook === null ||
+        Array.isArray(parsedWebhook)
+      ) {
+        sendJson(res, 400, { error: "webhook payload must be a JSON object" });
+        return;
+      }
+      try {
+        const event = eventBus.publish(
+          normalizeWebhookEvent(providerRaw, req.headers, parsedWebhook as Record<string, unknown>),
+        );
+        sendJson(res, 202, { ok: true, seq: event.seq, topic: event.topic });
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
       return;
     }
 
@@ -648,6 +759,163 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
       sendJson(res, 200, { ok: true });
       options.onShutdown?.();
       void closeAll();
+      return;
+    }
+
+    if (path === "/events") {
+      if (req.method === "GET") {
+        const topic = reqUrl.searchParams.get("topic") ?? undefined;
+        if (topic && !isValidTopicFilter(topic)) {
+          sendJson(res, 400, { error: `Invalid topic filter "${topic}"` });
+          return;
+        }
+        const source = reqUrl.searchParams.get("source") ?? undefined;
+        const afterSeq = parseOptionalInt(reqUrl.searchParams.get("afterSeq"));
+        const limit = parseOptionalInt(reqUrl.searchParams.get("limit"));
+        sendJson(res, 200, {
+          lastSeq: eventBus.lastSeq,
+          events: eventBus.list({ topic, source, afterSeq, limit }),
+        });
+        return;
+      }
+      if (req.method === "POST") {
+        let parsedEvent: unknown;
+        try {
+          parsedEvent = JSON.parse(await readHttpBody(req));
+        } catch {
+          sendJson(res, 400, { error: "invalid JSON payload" });
+          return;
+        }
+        if (typeof parsedEvent !== "object" || parsedEvent === null || Array.isArray(parsedEvent)) {
+          sendJson(res, 400, { error: "event body must be a JSON object" });
+          return;
+        }
+        const record = parsedEvent as Record<string, unknown>;
+        if (typeof record.topic !== "string") {
+          sendJson(res, 400, { error: "event body requires string topic" });
+          return;
+        }
+        const payload =
+          record.payload === undefined
+            ? {}
+            : typeof record.payload === "object" &&
+                record.payload !== null &&
+                !Array.isArray(record.payload)
+              ? (record.payload as Record<string, unknown>)
+              : undefined;
+        if (!payload) {
+          sendJson(res, 400, { error: "event payload must be an object" });
+          return;
+        }
+        try {
+          const event = eventBus.publish({
+            topic: record.topic,
+            source: typeof record.source === "string" ? record.source : undefined,
+            payload,
+          });
+          sendJson(res, 201, event);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+      refuse(req, res, 405, "method not allowed", { allow: "GET, POST" });
+      return;
+    }
+
+    if (path === "/events/wait") {
+      if (req.method !== "GET") {
+        refuse(req, res, 405, "method not allowed", { allow: "GET" });
+        return;
+      }
+      const topic = reqUrl.searchParams.get("topic") ?? undefined;
+      if (topic && !isValidTopicFilter(topic)) {
+        sendJson(res, 400, { error: `Invalid topic filter "${topic}"` });
+        return;
+      }
+      const source = reqUrl.searchParams.get("source") ?? undefined;
+      const afterSeq = parseOptionalInt(reqUrl.searchParams.get("afterSeq"));
+      const timeoutMs = parseOptionalInt(reqUrl.searchParams.get("timeoutMs"));
+      const ac = new AbortController();
+      const onClose = (): void => ac.abort();
+      req.once("close", onClose);
+      try {
+        const matched = await eventBus.wait({
+          topic,
+          source,
+          afterSeq,
+          timeoutMs,
+          signal: ac.signal,
+        });
+        req.off("close", onClose);
+        if (res.writableEnded || res.destroyed) return;
+        if (matched) {
+          sendJson(res, 200, { matched: true, event: matched });
+        } else {
+          sendJson(res, 200, { matched: false, lastSeq: eventBus.lastSeq });
+        }
+      } catch (err) {
+        req.off("close", onClose);
+        if (!res.writableEnded && !res.destroyed) {
+          sendJson(res, 429, { error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      return;
+    }
+
+    if (path === "/events/stream") {
+      if (req.method !== "GET") {
+        refuse(req, res, 405, "method not allowed", { allow: "GET" });
+        return;
+      }
+      const topic = reqUrl.searchParams.get("topic") ?? undefined;
+      if (topic && !isValidTopicFilter(topic)) {
+        sendJson(res, 400, { error: `Invalid topic filter "${topic}"` });
+        return;
+      }
+      const source = reqUrl.searchParams.get("source") ?? undefined;
+      const lastEventIdHeader =
+        typeof req.headers["last-event-id"] === "string" ? req.headers["last-event-id"] : null;
+      const afterSeq = parseOptionalInt(reqUrl.searchParams.get("afterSeq") ?? lastEventIdHeader);
+
+      let unsubscribe: () => void;
+      try {
+        unsubscribe = eventBus.subscribe({ topic, source }, (event) => {
+          writeSseEvent(res, event);
+        });
+      } catch (err) {
+        sendJson(res, 429, { error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+      });
+      res.write(`: connected lastSeq=${eventBus.lastSeq}\n\n`);
+      sseClients.add(res);
+
+      if (afterSeq !== undefined) {
+        for (const event of eventBus.list({ topic, source, afterSeq })) {
+          writeSseEvent(res, event);
+        }
+      }
+
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(": keepalive\n\n");
+        }
+      }, 25_000);
+      heartbeat.unref?.();
+
+      const cleanup = (): void => {
+        clearInterval(heartbeat);
+        unsubscribe();
+        sseClients.delete(res);
+      };
+      req.once("close", cleanup);
+      res.once("close", cleanup);
       return;
     }
 
@@ -709,6 +977,7 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
     server,
     close: closeAll,
     serverNames: [...handlers.keys()],
+    events: eventBus,
   };
 }
 
@@ -718,6 +987,9 @@ export async function runServeCli(options: {
   port?: number | undefined;
   tokenEnv?: string | undefined;
   tokenFile?: string | undefined;
+  relayUrl?: string | undefined;
+  relayToken?: string | undefined;
+  webhookSecrets?: WebhookSecrets | undefined;
 }): Promise<void> {
   const loaded = await loadServeHandlersAndBackends(options.configPath);
   const envPortRaw = loaded.portEnv ? process.env[loaded.portEnv]?.trim() : undefined;
@@ -727,11 +999,23 @@ export async function runServeCli(options: {
   }
   const port = options.port ?? envPort ?? DEFAULT_SERVE_PORT;
   const token = resolveOrCreateServeToken(options.tokenEnv, options.tokenFile ?? loaded.tokenFile);
+  const relayUrl = options.relayUrl ?? process.env.LITEMCP_RELAY_URL?.trim() ?? undefined;
+  const relayToken = options.relayToken ?? process.env.LITEMCP_RELAY_TOKEN?.trim() ?? undefined;
+  const webhookSecrets: WebhookSecrets = {
+    github: options.webhookSecrets?.github ?? process.env.LITEMCP_WEBHOOK_SECRET_GITHUB?.trim(),
+    vercel: options.webhookSecrets?.vercel ?? process.env.LITEMCP_WEBHOOK_SECRET_VERCEL?.trim(),
+    digitalocean:
+      options.webhookSecrets?.digitalocean ??
+      process.env.LITEMCP_WEBHOOK_SECRET_DIGITALOCEAN?.trim(),
+  };
   const hub = createServeHub({
     token,
     port,
     handlers: loaded.handlers,
     backends: loaded.backends,
+    relayUrl,
+    relayToken,
+    webhookSecrets,
   });
 
   await new Promise<void>((resolveListen, rejectListen) => {
