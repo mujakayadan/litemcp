@@ -118,6 +118,71 @@ export {
 } from "./hooks/types.ts";
 export { createLogger, type Logger, type LogLevel } from "./logger.ts";
 export {
+  computeTreeIntegrity,
+  extractPluginMetadata,
+} from "./registry/integrity.ts";
+export {
+  type AddDependencyOptions,
+  type AddDependencyResult,
+  addDependency,
+  formatDependencyGraph,
+  type InstallDependenciesOptions,
+  type InstallDependenciesResult,
+  inspectDependencyGraph,
+  installDependencies,
+  type RemoveDependencyResult,
+  readLockfile,
+  readWorkspaceManifest,
+  removeDependency,
+  runWorkspaceAudit,
+  WORKSPACE_LOCKFILE_FILE,
+  WORKSPACE_MANIFEST_FILE,
+  writeLockfile,
+  writeWorkspaceManifest,
+} from "./registry/manager.ts";
+export {
+  auditLockfile,
+  auditLockfileDiff,
+  checkBinaryOnPath,
+  type ResolveGraphOptions,
+  resolveDependencyGraph,
+} from "./registry/resolver.ts";
+export {
+  compareSemVer,
+  maxSatisfying,
+  parseSemVer,
+  type SemVer,
+  satisfiesRange,
+} from "./registry/semver.ts";
+export {
+  type BuildSparseIndexOptions,
+  buildSparseIndex,
+  getCachedPackageDir,
+  getStoreDir,
+  loadSparseIndex,
+  type MaterializedPackage,
+  materializeMcpRegistryServer,
+  materializeSource,
+} from "./registry/store.ts";
+export type {
+  AuditReport,
+  EscalationSeverity,
+  GraphEdge,
+  LitemcpLockfile,
+  LockfilePackage,
+  McpPermissionTier,
+  PackageSourceSpec,
+  PermissionEscalation,
+  PluginPermissions,
+  PluginProvides,
+  RegistryConfig,
+  RegistrySourceType,
+  ResolvedGraph,
+  SparseIndex,
+  SparseIndexEntry,
+  WorkspaceManifest,
+} from "./registry/types.ts";
+export {
   type DispatchManifest,
   type DispatchOptions,
   type DispatchTarget,

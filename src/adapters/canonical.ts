@@ -239,6 +239,15 @@ function readCanonicalAgents(agentsDir: string): CanonicalAgent[] {
   return agents;
 }
 
+function parseStringRecord(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string" && v.trim()) out[k] = v.trim();
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /** Read a canonical `.litemcp/` plugin directory into the canonical plugin representation. */
 export function readCanonicalPlugin(pluginDir: string): CanonicalPlugin {
   const sourceDir = resolve(pluginDir);
@@ -256,6 +265,8 @@ export function readCanonicalPlugin(pluginDir: string): CanonicalPlugin {
     homepage: asString(manifest.homepage),
     repository: parseRepository(manifest.repository),
     disabled: asBoolean(manifest.disabled),
+    dependencies: parseStringRecord(manifest.dependencies),
+    peerBinaries: asStringArray(manifest.peerBinaries),
     sourceDir,
     sourceHarness: "canonical",
     mcpServers: parseMcpServersMap(join(sourceDir, "mcp.json")),
@@ -378,6 +389,12 @@ export function compileToCanonical(
   if (plugin.homepage) manifest.homepage = plugin.homepage;
   if (plugin.repository) manifest.repository = plugin.repository;
   if (plugin.disabled !== undefined) manifest.disabled = plugin.disabled;
+  if (plugin.dependencies && Object.keys(plugin.dependencies).length > 0) {
+    manifest.dependencies = plugin.dependencies;
+  }
+  if (plugin.peerBinaries && plugin.peerBinaries.length > 0) {
+    manifest.peerBinaries = plugin.peerBinaries;
+  }
   const manifestPath = join(outDir, ".litemcp", "plugin.json");
   writeJsonFile(manifestPath, manifest);
   filesWritten.push(manifestPath);

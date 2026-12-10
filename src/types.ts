@@ -104,6 +104,8 @@ export interface CanonicalPlugin {
   homepage?: string | undefined;
   repository?: RepositoryInfo | undefined;
   disabled?: boolean | undefined;
+  dependencies?: Record<string, string> | undefined;
+  peerBinaries?: string[] | undefined;
   sourceDir: string;
   sourceHarness: HarnessId;
   mcpServers: CanonicalMcpServer[];
