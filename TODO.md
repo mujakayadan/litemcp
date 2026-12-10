@@ -10,6 +10,7 @@
 | M4 | Workstation observability and hardening | `litemcp doctor` validates bundles, tokens, and `/health`; security/perf/docs checks verified across `pnpm run check && pnpm run build` | 2026-12-07 |
 | M5 | Canonical on-disk format and hook runtime | `.litemcp/suite.json` + `.litemcp/plugin.json` reader/writer, `canonical` source/target, and `--from canonical` hook pass-through pass CI | 2026-12-10 |
 | M6 | Unified hub module and Cursor suite target | `litemcp serve` hosts `hub.entry` read handlers in-process; `--to cursor` compiles full canonical suites cleanly without external `ops serve` | 2026-12-12 |
+| M7 | Standalone repository hooks and built-in guards | `litemcp hooks init|install|uninstall|list|test`, 5 in-process built-in guards, and non-destructive 5-harness merge/uninstall pass CI | 2026-12-14 |
 
 ```mermaid
 gantt
@@ -27,6 +28,8 @@ gantt
   E-05 Canonical .litemcp format and hooks :done, e05, 2026-12-08, 3d
   section M6 Unified Hub and Cursor
   E-06 Unified serve hub and Cursor suite :done, e06, 2026-12-10, 3d
+  section M7 Standalone Repo Hooks
+  E-07 Standalone repo hooks and built-ins :done, e07, 2026-12-10, 2d
 ```
 
 ## Definition of done
@@ -313,3 +316,50 @@ Update `README.md`, `ARCHITECTURE.md`, `docs/runbook.md`, `docs/architecture/run
 
 - [x] `README.md`, `ARCHITECTURE.md`, and `docs/runbook.md` document `.litemcp/` canonical suites, unified `litemcp serve`, and `--to cursor` accurately with zero stale references.
 - [x] `pnpm run check && pnpm run build` and `architecture_check` pass with zero errors across `ubuntu-latest` and `windows-latest`.
+
+## E-07 Standalone repository hooks and in-process built-in guards
+
+Enable any repository to declare, install, uninstall, inspect, and test cross-harness lifecycle guardrails via `litemcp hooks` with zero-spawn built-in guards.
+
+### T-018 Implement standalone hooks schema, built-in guards, and in-process dispatch
+
+- **Milestone:** M7
+- **Depends on:** T-002, T-014
+- **Traces:** FR-14, NFR-01, NFR-04, ARCHITECTURE.md §5 Containers, ADR-0008
+- **Estimate:** 1d
+
+Create `src/hooks/types.ts` and `src/hooks/builtins.ts` implementing `block-no-verify`, `protected-paths`, `shell-denylist`, `secret-pattern-guard`, and `prek-on-edit`. Extend `src/runtime/dispatch.ts` to execute `builtin` targets in-process with `toolMatcher` filtering and `failClosed` handling, and update `src/doctor.ts` to validate built-in manifest targets cleanly.
+
+**Acceptance criteria**
+
+- [x] Built-in guards execute in-process inside `dispatchHooks` with zero child process spawning (except `prek-on-edit` via shell-free `execFile` when `prek.toml` or `.pre-commit-config.yaml` exists).
+- [x] `secret-pattern-guard` reports only rule names and never echoes matched secret values.
+- [x] Covered by `src/hooks/builtins.test.ts`, `src/runtime/dispatch.test.ts`, and `src/doctor.test.ts`.
+
+### T-019 Implement standalone config loader, cross-harness installer, and local test runner
+
+- **Milestone:** M7
+- **Depends on:** T-018
+- **Traces:** FR-14, NFR-04, ARCHITECTURE.md §9 Interfaces, ADR-0008
+- **Estimate:** 1d
+
+Create `src/hooks/config.ts`, `src/hooks/install.ts`, and `src/hooks/test-runner.ts` supporting `litemcp.hooks.json` / `.litemcp/hooks.json` validation, per-harness `.litemcp/dispatch-<harness>.json` compilation, non-destructive idempotent merge/uninstall across `claude-code`, `cursor`, `antigravity`, `gemini-cli`, and `codex`, and in-process `testRepoHooks` simulation.
+
+**Acceptance criteria**
+
+- [x] `installRepoHooks` and `uninstallRepoHooks` preserve unrelated settings and user-defined hooks across all 5 hook-capable harnesses.
+- [x] Covered by `src/hooks/install.test.ts`.
+
+### T-020 Wire `litemcp hooks` CLI subcommand, exports, ADR-0008, and docs
+
+- **Milestone:** M7
+- **Depends on:** T-018, T-019
+- **Traces:** FR-14, NFR-05, ARCHITECTURE.md §9 Interfaces, ADR-0008
+- **Estimate:** 4h
+
+Register `litemcp hooks <init|install|uninstall|list|test>` in `src/cli.ts`, export all `src/hooks/*` APIs from `src/index.ts`, add end-to-end CLI tests in `src/cli.test.ts`, add `docs/adr/0008-standalone-repo-hooks-and-builtins.md`, and sync `README.md`, `ARCHITECTURE.md`, `TODO.md`, and `docs/runbook.md`.
+
+**Acceptance criteria**
+
+- [x] `litemcp hooks init|list|install|test|uninstall` pass CLI integration tests in `src/cli.test.ts`.
+- [x] `pnpm run check && pnpm run build` pass cleanly with zero runtime dependencies.

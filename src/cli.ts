@@ -1,8 +1,11 @@
 #!/usr/bin/env node
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runDoctor } from "./doctor.ts";
+import { initStandaloneHooksConfig } from "./hooks/config.ts";
+import { installRepoHooks, listRepoHooks, uninstallRepoHooks } from "./hooks/install.ts";
+import { testRepoHooks } from "./hooks/test-runner.ts";
 import { createLogger, type Logger } from "./logger.ts";
 import { runHookDispatchCli } from "./runtime/dispatch.ts";
 import { runHookBridgeCli } from "./runtime/hook.ts";
@@ -63,6 +66,11 @@ Usage:
   litemcp mcp-proxy --url <http-url> [--token-env <ENV>] [--token-file <path>]... [--header <Name=Val>]... [--header-env <Name=ENV>]... [--autostart <cmd> | --autostart-b64 <b64>] [--health-url <url>] [--startup-timeout-ms <ms>] [--oauth] [--oauth-client-id <id>] [--oauth-scope <scope>] [--oauth-timeout-ms <ms>]
   litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>]
   litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>]... [--json]
+  litemcp hooks init [repo-dir] [--config <path>] [--harnesses a,b] [--force] [--json]
+  litemcp hooks install [repo-dir] [--config <path>] [--harnesses a,b] [--bridge-self | --bridge-cmd <cmd>] [--dry-run] [--json]
+  litemcp hooks uninstall [repo-dir] [--harnesses a,b] [--dry-run] [--json]
+  litemcp hooks list [repo-dir] [--config <path>] [--json]
+  litemcp hooks test [repo-dir] --event <canonical-event> [--command <cmd>] [--path <file>] [--tool <name>] [--fixture <json-file>] [--config <path>] [--harness <harness>] [--json]
 `;
 }
 
@@ -415,6 +423,176 @@ async function runDoctorCommand(args: ParsedArgs): Promise<void> {
   }
 }
 
+function parseHarnessesCsv(raw: string | undefined): HarnessId[] | undefined {
+  if (!raw) return undefined;
+  const items = raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (items.length === 0) return undefined;
+  return items.map((item) => parseHarness(item, "--harnesses"));
+}
+
+function readFixtureJson(fixturePath: string): Record<string, unknown> {
+  const resolvedPath = resolve(fixturePath);
+  const raw = readFileSync(resolvedPath, "utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid JSON in --fixture "${resolvedPath}": ${detail}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`--fixture "${resolvedPath}" must contain a JSON object.`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+async function runHooksCommand(args: ParsedArgs): Promise<void> {
+  const action = args.positional[1];
+  const repoDir = args.positional[2] ?? process.cwd();
+  const asJson = args.flags.get("json") === true;
+
+  switch (action) {
+    case "init": {
+      const result = initStandaloneHooksConfig(repoDir, {
+        path: stringFlag(args.flags, "config"),
+        force: args.flags.get("force") === true,
+        harnesses: parseHarnessesCsv(stringFlag(args.flags, "harnesses")),
+      });
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        return;
+      }
+      process.stdout.write(
+        `Initialized hooks config at ${result.path} (${result.config.hooks.length} hooks).\n`,
+      );
+      return;
+    }
+    case "install": {
+      const bridgeSelf = args.flags.get("bridge-self") === true;
+      const bridgeCmd = stringFlag(args.flags, "bridge-cmd");
+      if (bridgeSelf && bridgeCmd) {
+        throw new Error("hooks install cannot combine --bridge-self with --bridge-cmd");
+      }
+      const result = installRepoHooks(repoDir, {
+        configPath: stringFlag(args.flags, "config"),
+        harnesses: parseHarnessesCsv(stringFlag(args.flags, "harnesses")),
+        bridgeSelf,
+        bridgeCmd,
+        dryRun: args.flags.get("dry-run") === true,
+      });
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        return;
+      }
+      const prefix = result.dryRun ? "[dry-run] " : "";
+      for (const entry of result.harnesses) {
+        const events = entry.events.length > 0 ? entry.events.join(", ") : "none";
+        process.stdout.write(
+          `${prefix}Installed ${entry.harness} (${entry.hookCount} targets; events: ${events}) -> ${entry.configFile}\n`,
+        );
+      }
+      return;
+    }
+    case "uninstall": {
+      const result = uninstallRepoHooks(repoDir, {
+        harnesses: parseHarnessesCsv(stringFlag(args.flags, "harnesses")),
+        dryRun: args.flags.get("dry-run") === true,
+      });
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        return;
+      }
+      const prefix = result.dryRun ? "[dry-run] " : "";
+      if (result.filesModified.length === 0 && result.filesRemoved.length === 0) {
+        process.stdout.write(`${prefix}No litemcp-managed hooks found in ${result.repoDir}.\n`);
+        return;
+      }
+      for (const file of result.filesModified) {
+        process.stdout.write(`${prefix}Cleaned ${file}\n`);
+      }
+      for (const file of result.filesRemoved) {
+        process.stdout.write(`${prefix}Removed ${file}\n`);
+      }
+      return;
+    }
+    case "list": {
+      const result = listRepoHooks(repoDir, {
+        configPath: stringFlag(args.flags, "config"),
+      });
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        return;
+      }
+      process.stdout.write(`Config: ${result.configPath ?? "(none)"}\n`);
+      if (result.hooks.length === 0) {
+        process.stdout.write("Hooks: (none)\n");
+      } else {
+        for (const hook of result.hooks) {
+          const state = hook.enabled ? "enabled" : "disabled";
+          const target =
+            hook.kind === "builtin" ? `builtin:${hook.builtin}` : `cmd:${hook.command}`;
+          process.stdout.write(
+            `  [${state}] ${hook.id} (${target}) events=${hook.events.join(",") || "none"} failClosed=${hook.failClosed}\n`,
+          );
+        }
+      }
+      process.stdout.write("Harnesses:\n");
+      for (const item of result.installedHarnesses) {
+        process.stdout.write(
+          `  ${item.harness}: ${item.installed ? "installed" : "not installed"} (${item.configFile})\n`,
+        );
+      }
+      return;
+    }
+    case "test": {
+      const event = parseEvent(stringFlag(args.flags, "event"));
+      if (!event) {
+        throw new Error("hooks test requires --event <canonical-event>");
+      }
+      const harnessRaw = stringFlag(args.flags, "harness");
+      const harness = harnessRaw ? parseHarness(harnessRaw, "--harness") : undefined;
+      const fixturePath = stringFlag(args.flags, "fixture");
+      const rawInput = fixturePath ? readFixtureJson(fixturePath) : undefined;
+      const result = await testRepoHooks(repoDir, {
+        event,
+        harness,
+        configPath: stringFlag(args.flags, "config"),
+        command: stringFlag(args.flags, "command"),
+        filePath: stringFlag(args.flags, "path"),
+        toolName: stringFlag(args.flags, "tool"),
+        rawInput,
+      });
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        return;
+      }
+      process.stdout.write(
+        `Decision: ${result.decision} (event=${result.event}, harness=${result.harness}, exitCode=${result.exitCode}, duration=${result.durationMs}ms)\n`,
+      );
+      process.stdout.write(
+        `Matched hooks: ${result.matchedHookIds.length > 0 ? result.matchedHookIds.join(", ") : "none"}\n`,
+      );
+      const reason =
+        typeof result.stdoutJson.reason === "string"
+          ? result.stdoutJson.reason
+          : typeof result.stdoutJson.agentMessage === "string"
+            ? result.stdoutJson.agentMessage
+            : undefined;
+      if (reason) {
+        process.stdout.write(`Reason: ${reason}\n`);
+      }
+      return;
+    }
+    default:
+      throw new Error(
+        `Unknown hooks subcommand "${action ?? ""}". Expected one of: init, install, uninstall, list, test.\n\n${usage()}`,
+      );
+  }
+}
+
 async function main(): Promise<void> {
   const args = parseCliArgs(process.argv.slice(2));
   const subcommand = args.positional[0];
@@ -445,6 +623,9 @@ async function main(): Promise<void> {
       return;
     case "doctor":
       await runDoctorCommand(args);
+      return;
+    case "hooks":
+      await runHooksCommand(args);
       return;
     default:
       throw new Error(`Unknown subcommand "${subcommand}".\n\n${usage()}`);

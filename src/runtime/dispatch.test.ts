@@ -483,4 +483,101 @@ describe("hook multiplexer and dispatcher", () => {
       additionalContext: "Audit logged.",
     });
   });
+
+  it("evaluates built-in targets in-process with toolMatcher and failClosed support", async () => {
+    const dir = makeTempDir("litemcp-builtin-dispatch-");
+    const manifest: DispatchManifest = {
+      version: 1,
+      from: "canonical",
+      targets: [
+        {
+          id: "no-verify",
+          pluginName: "standalone",
+          from: "canonical",
+          to: "canonical",
+          event: "beforeShell",
+          pluginRoot: dir,
+          builtin: "block-no-verify",
+          failClosed: true,
+        },
+        {
+          id: "protect-env",
+          pluginName: "standalone",
+          from: "canonical",
+          to: "canonical",
+          event: "preToolUse",
+          pluginRoot: dir,
+          builtin: "protected-paths",
+          toolMatcher: "^(?:Write|Edit)$",
+          failClosed: true,
+        },
+        {
+          id: "bad-regex-denylist",
+          pluginName: "standalone",
+          from: "canonical",
+          to: "canonical",
+          event: "beforeShell",
+          pluginRoot: dir,
+          builtin: "shell-denylist",
+          builtinConfig: { patterns: ["[invalid"] },
+          failClosed: true,
+        },
+      ],
+    };
+
+    const blockedCommit = await dispatchHooks(
+      {
+        harness: "canonical",
+        event: "beforeShell",
+        command: 'git commit --no-verify -m "skip"',
+      },
+      manifest,
+    );
+    expect(blockedCommit.stdoutJson).toMatchObject({
+      decision: "deny",
+      continue: false,
+    });
+
+    // toolMatcher matches Write -> protected-paths denies .env
+    const blockedWrite = await dispatchHooks(
+      {
+        harness: "canonical",
+        event: "preToolUse",
+        toolName: "Write",
+        toolInput: { file_path: ".env" },
+      },
+      manifest,
+    );
+    expect(blockedWrite.stdoutJson).toMatchObject({
+      decision: "deny",
+      continue: false,
+    });
+
+    // toolMatcher skips Read -> not matched, returns {}
+    const skippedRead = await dispatchHooks(
+      {
+        harness: "canonical",
+        event: "preToolUse",
+        toolName: "Read",
+        toolInput: { file_path: ".env" },
+      },
+      manifest,
+    );
+    expect(skippedRead.stdoutJson).toEqual({});
+
+    // Built-in throwing an error fails closed when failClosed is true
+    const failedClosed = await dispatchHooks(
+      {
+        harness: "canonical",
+        event: "beforeShell",
+        command: "git status",
+      },
+      manifest,
+    );
+    expect(failedClosed.stdoutJson).toMatchObject({
+      decision: "deny",
+      continue: false,
+    });
+    expect(String(failedClosed.stdoutJson.reason)).toContain("failed closed");
+  });
 });

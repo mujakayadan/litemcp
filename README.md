@@ -62,6 +62,18 @@ flowchart LR
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <h3>Standalone repo hooks &amp; built-ins</h3>
+      <p>Configure repository guardrails once in <code>litemcp.hooks.json</code> (or <code>.litemcp/hooks.json</code>), install non-destructively across Claude Code, Cursor, Antigravity, Gemini CLI, and Codex, and run five zero-spawn built-in guards in-process.</p>
+      <p><code>src/hooks/</code> · <code>litemcp hooks</code></p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Loopback HTTP MCP hub &amp; proxy</h3>
+      <p>Host shared read-tier suite handlers and stdio backends once on <code>127.0.0.1</code> with Bearer auth, detached <code>--autostart</code>, and OAuth 2.1 PKCE via <code>litemcp serve</code> and <code>litemcp mcp-proxy</code>.</p>
+      <p><code>src/runtime/serve.ts</code> · <code>src/runtime/proxy.ts</code></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <h3>Universal hook SDK</h3>
       <p>Writing a new guardrail from scratch? Use <code>runUniversalHook</code> once. It detects which harness called it and formats the response to match that harness's stdout contract.</p>
       <p><code>src/runtime/serialize.ts</code></p>
@@ -97,6 +109,13 @@ node ./src/cli.ts doctor --dir ~/.gemini/config/plugins --probe-url http://127.0
 # 6. Compile a single plugin to Claude Code or Codex
 node ./src/cli.ts compile ~/code/tickit/plugins/ops-github --to claude-code --out ./dist/claude
 node ./src/cli.ts compile ~/code/tickit/plugins/ops-github --to codex --out ./dist/codex
+
+# 7. Set up standalone repo hooks with built-in guards across harnesses
+node ./src/cli.ts hooks init .
+node ./src/cli.ts hooks install . --bridge-self
+node ./src/cli.ts hooks test . --event beforeShell --command "git commit --no-verify -m x"
+node ./src/cli.ts hooks list .
+node ./src/cli.ts hooks uninstall .
 ```
 
 > **Skip manual Antigravity token setup with `--stdio-env-proxy`:** By default, Antigravity plugins do not expand OS environment variables in `url`/`headers` and start disabled until you fill in their `variables` form. Pass `--stdio-env-proxy` (and optional `--token-file`) to rewrite env-gated HTTP servers to stdio `litemcp mcp-proxy` calls that read credentials from `process.env` or owner-only token files at runtime, keeping every plugin enabled immediately with zero secrets written to `mcp_config.json`.
@@ -168,6 +187,12 @@ const suite = compileSuite("/path/to/marketplace", {
   - `--oauth`, `--oauth-client-id <id>`, `--oauth-scope <scope>`, `--oauth-timeout-ms <ms>`: enable centralized loopback OAuth 2.1 PKCE authentication with `0600` token caching.
 - `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>]`: host a canonical loopback (`127.0.0.1`) Streamable HTTP MCP and event hub (`/mcp/<server>`, `/events`, `/events/wait`, `/events/stream`, `/webhooks/<provider>`, `/health`, `/shutdown`) serving `.litemcp/suite.json` `hub.entry` read-tier handlers, stdio backends, an in-memory bounded event bus (SSE + long-poll waiters), optional HMAC-verified webhooks (`LITEMCP_WEBHOOK_SECRET_GITHUB|VERCEL|DIGITALOCEAN`), and optional `wss://` relay ingestion (`LITEMCP_RELAY_URL` / `LITEMCP_RELAY_TOKEN`).
 - `litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>] [--json]`: verify Node.js version, compiled manifests, dispatcher target scripts, token sources, and HTTP `/health` reachability.
+- `litemcp hooks <subcommand>`: manage standalone repository hooks (`litemcp.hooks.json` or `.litemcp/hooks.json`) and in-process built-in guards (`block-no-verify`, `protected-paths`, `shell-denylist`, `secret-pattern-guard`, `prek-on-edit`).
+  - `litemcp hooks init [repo-dir] [--config <path>] [--harnesses a,b] [--force] [--json]`: create a starter `litemcp.hooks.json` with core safety guards enabled (`prek-on-edit` included disabled as opt-in).
+  - `litemcp hooks install [repo-dir] [--config <path>] [--harnesses a,b] [--bridge-self | --bridge-cmd <cmd>] [--dry-run] [--json]`: compile `.litemcp/dispatch-<harness>.json` manifests and non-destructively merge litemcp-managed dispatcher entries into `.claude/settings.json`, `.cursor/hooks.json`, `.antigravity/hooks.json`, `.gemini/settings.json`, and `.codex/hooks.json`.
+  - `litemcp hooks uninstall [repo-dir] [--harnesses a,b] [--dry-run] [--json]`: remove only litemcp-managed hook entries and compiled `.litemcp/dispatch-*.json` manifests while preserving unrelated settings and user hooks.
+  - `litemcp hooks list [repo-dir] [--config <path>] [--json]`: display configured hooks and per-harness installation status.
+  - `litemcp hooks test [repo-dir] --event <canonical-event> [--command <cmd>] [--path <file>] [--tool <name>] [--fixture <json-file>] [--config <path>] [--harness <harness>] [--json]`: evaluate configured hooks in-process against synthetic inputs or a raw harness JSON fixture and report decision, exit code, matched hook IDs, and duration.
 - `litemcp hook --from <harness> --to <harness> [options] (-- <command...> | --cmd-b64 <b64>)`: runtime stdin/stdout bridge.
   - `--event <event>`: expected canonical hook event (`sessionStart`, `beforePrompt`, `beforeShell`, `beforeMcp`, `afterShell`, `afterMcp`, `afterFileEdit`, `preToolUse`, `postToolUse`, `stop`).
   - `--plugin-root <dir>`: sets `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, and `CLAUDE_PLUGIN_ROOT` in the child environment.

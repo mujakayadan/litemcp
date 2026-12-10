@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { isBuiltinHookId } from "./hooks/builtins.ts";
 import type { DispatchManifest } from "./runtime/dispatch.ts";
 import { expandHomePath } from "./runtime/proxy.ts";
 
@@ -312,6 +313,18 @@ function validateDispatcherManifest(rootDir: string, checks: DoctorCheck[]): voi
 
     const missingTargets: string[] = [];
     for (const target of manifest.targets) {
+      if (target.builtin !== undefined) {
+        if (!isBuiltinHookId(target.builtin)) {
+          missingTargets.push(
+            `${target.pluginName} -> unknown builtin "${String(target.builtin)}"`,
+          );
+        }
+        continue;
+      }
+      if (!target.command || target.command.length === 0) {
+        missingTargets.push(`${target.pluginName} -> missing command`);
+        continue;
+      }
       const missing = checkScriptExists(target.command, target.pluginRoot);
       if (missing) {
         missingTargets.push(`${target.pluginName} -> ${missing}`);

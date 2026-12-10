@@ -24,11 +24,21 @@ node ./src/cli.ts doctor --dir ~/.gemini/config/plugins --probe-url http://127.0
 
 Verify output shows exit code `0`, `dist/` compiles cleanly, and `litemcp doctor` reports `ok: true` with zero broken dispatch paths or missing token sources.
 
+Standalone repository hooks setup (in any target repository):
+
+```sh
+node ./src/cli.ts hooks init .
+node ./src/cli.ts hooks install . --bridge-self
+node ./src/cli.ts hooks list .
+node ./src/cli.ts hooks test . --event beforeShell --command "git commit --no-verify -m x"
+```
+
 ## Rollback
 
 - **Code regression in `dev`:** Open a revert PR targeting `dev` (`git revert <sha>`) and merge once `verify` passes on both Ubuntu and Windows.
 - **Released npm/package regression:** Trigger a `hotfix` branch from `dev`, cherry-pick the fix, squash-merge to `dev`, and promote `dev` -> `main` so `release.yml` cuts the next patch tag directly on `main`.
 - **Workstation compiled bundle rollback:** Re-run `litemcp compile` from the prior good tag or remove `--multiplex` / `--stdio-env-proxy` flags to regenerate vanilla per-plugin configs without deleting user state in harness `config.json`.
+- **Standalone repository hooks rollback:** Run `litemcp hooks uninstall [repo-dir]` (preview with `--dry-run`) to remove only litemcp-managed dispatcher entries and `.litemcp/dispatch-*.json` manifests while preserving user-defined hooks and unrelated harness settings.
 
 ## Configuration and secrets
 

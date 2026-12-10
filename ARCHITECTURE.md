@@ -16,6 +16,7 @@
 - Canonical data model (`CanonicalPlugin`, `CanonicalHookEntry`, `CanonicalMcpServer`, `CanonicalRule`, `CanonicalSkill`, `CanonicalAgent`), `.litemcp/` on-disk canonical suite/plugin manifest format, and bidirectional harness adapters under `src/adapters/`.
 - Single-plugin and suite discovery and compilation (`litemcp inspect`, `litemcp compile`), including `--multiplex` hook dispatch generation (`_litemcp-dispatcher` + `.litemcp-hooks.json`) and first-class Cursor suite compilation (`--to cursor`).
 - Runtime hook normalization, filtering, subprocess execution, and stdout/exit-code serialization (`litemcp hook`, `litemcp dispatch`, `runUniversalHook`), supporting both `--from canonical` and target-native hooks.
+- Standalone repository hooks (`litemcp.hooks.json` / `.litemcp/hooks.json`), five in-process built-in guards (`block-no-verify`, `protected-paths`, `shell-denylist`, `secret-pattern-guard`, `prek-on-edit`), non-destructive cross-harness installation/uninstallation across Claude Code, Cursor, Antigravity, Gemini CLI, and Codex, and local hook simulation (`litemcp hooks init|install|uninstall|list|test`).
 - Canonical loopback Streamable HTTP MCP hub (`litemcp serve`) hosting in-process suite read modules (`hub.entry`) plus managed stdio backends on `127.0.0.1` with constant-time Bearer token enforcement and DNS-rebinding guards.
 - Stdio-to-Streamable-HTTP MCP proxy (`litemcp mcp-proxy`) with `process.env` / `0600` token-file resolution, detached daemon auto-start on `/health` refusal, and centralized OAuth 2.1 PKCE browser authentication on upstream `401` challenges.
 - `--stdio-env-proxy` compile mode eliminating per-plugin `variables` forms in Antigravity so plugins load enabled immediately with zero secrets stored on disk.
@@ -61,6 +62,7 @@
 | FR-11 | Pass through `--from canonical` hook JSON cleanly without legacy translation layers in `litemcp hook` and `litemcp dispatch` | Host harness | Must |
 | FR-12 | Host both in-process suite read-tier handlers (`hub.entry`) and standalone stdio backends in one unified `litemcp serve` process | Developer | Must |
 | FR-13 | Compile canonical suites cleanly to Cursor (`--to cursor`) including `.cursor-plugin/`, `mcp.json`, `hooks/hooks.json`, and `rules/*.mdc` with zero bespoke workspace loaders | Developer | Must |
+| FR-14 | Configure, install non-destructively, uninstall, inspect, and test standalone repository hooks (`litemcp hooks`) with in-process built-in guardrails across Claude Code, Cursor, Antigravity, Gemini CLI, and Codex | Developer | Must |
 
 ### Non-functional
 
@@ -150,10 +152,10 @@ flowchart TB
 
 ### Hook Bridge and Multiplexer
 
-- **Responsibility:** Normalize stdin payloads across harnesses, evaluate shell regex and MCP server matchers in-process, invoke child scripts with bounded concurrency, merge results, and serialize target stdout/exit codes.
-- **Technology:** Node.js built-ins (`node:child_process`, `node:fs`) in `src/runtime/hook.ts`, `src/runtime/dispatch.ts`, `src/runtime/normalize.ts`, `src/runtime/serialize.ts`.
-- **Interfaces:** `litemcp hook` and `litemcp dispatch --manifest <path>`.
-- **Data owned:** Stateless per invocation; reads `.litemcp-hooks.json`.
+- **Responsibility:** Normalize stdin payloads across harnesses, evaluate shell regex, tool name, and MCP server matchers in-process, execute built-in guards in-process (`src/hooks/builtins.ts`) or child scripts with bounded concurrency, merge results, and serialize target stdout/exit codes.
+- **Technology:** Node.js built-ins (`node:child_process`, `node:fs`) in `src/runtime/hook.ts`, `src/runtime/dispatch.ts`, `src/runtime/normalize.ts`, `src/runtime/serialize.ts`, and `src/hooks/*.ts`.
+- **Interfaces:** `litemcp hook`, `litemcp dispatch --manifest <path>`, and `litemcp hooks <init|install|uninstall|list|test>`.
+- **Data owned:** Reads `.litemcp-hooks.json`, `litemcp.hooks.json` / `.litemcp/hooks.json`, and `.litemcp/dispatch-<harness>.json`; manages non-destructive hook entries in per-harness repo configs.
 - **Scaling unit:** One ephemeral process per harness lifecycle event (`concurrency: 4` worker pool).
 
 ### Stdio-to-HTTP Proxy and OAuth Client
@@ -288,6 +290,11 @@ erDiagram
   - `litemcp mcp-proxy --url <http-url> [--token-env <ENV>] [--token-file <path>] [--header <k=v>] [--header-env <Name=VAR>] [--autostart <cmd> | --autostart-b64 <b64>] [--health-url <url>] [--startup-timeout-ms <ms>] [--oauth] [--oauth-client-id <id>] [--oauth-scope <scope>] [--oauth-timeout-ms <ms>]`
   - `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>]`
   - `litemcp doctor [--dir <compiled-dir>] [--probe-url <http-url>] [--json]`
+  - `litemcp hooks init [repo-dir] [--config <path>] [--harnesses a,b] [--force] [--json]`
+  - `litemcp hooks install [repo-dir] [--config <path>] [--harnesses a,b] [--bridge-self | --bridge-cmd <cmd>] [--dry-run] [--json]`
+  - `litemcp hooks uninstall [repo-dir] [--harnesses a,b] [--dry-run] [--json]`
+  - `litemcp hooks list [repo-dir] [--config <path>] [--json]`
+  - `litemcp hooks test [repo-dir] --event <canonical-event> [--command <cmd>] [--path <file>] [--tool <name>] [--fixture <json-file>] [--config <path>] [--harness <harness>] [--json]`
 - **Loopback HTTP endpoints (`litemcp serve`):**
   - `GET /health` -> `200 { pid, port, servers, events: { lastSeq, subscribers } }` (loopback host required, unauthenticated health check with non-sensitive metadata)
   - `POST /mcp/<server>` -> `200` JSON-RPC response or `202` empty batch notification ack (`Authorization: Bearer <token>` required)
@@ -389,6 +396,7 @@ erDiagram
 | [0005](docs/adr/0005-centralized-oauth-and-token-discovery.md) | Centralized OAuth 2.1 PKCE and silent local token discovery | Accepted |
 | [0006](docs/adr/0006-on-disk-canonical-manifest-format.md) | On-disk canonical manifest format (`.litemcp/plugin.json` and `.litemcp/suite.json`) | Accepted |
 | [0007](docs/adr/0007-unified-in-process-and-stdio-mcp-hub.md) | Unified in-process and stdio loopback HTTP MCP hub (`litemcp serve`) | Accepted |
+| [0008](docs/adr/0008-standalone-repo-hooks-and-builtins.md) | Standalone repository hooks (`litemcp hooks`) and in-process built-in guards | Accepted |
 
 ## 18. Risks
 
