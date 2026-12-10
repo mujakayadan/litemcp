@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -222,5 +222,246 @@ describe("litemcp CLI", () => {
     const doctorJson = JSON.parse(doctorRes.stdout) as { ok: boolean; counts: { fail: number } };
     expect(doctorJson.ok).toBe(true);
     expect(doctorJson.counts.fail).toBe(0);
+
+    const autostartOut = makeTempDir("litemcp-cli-autostart-out-");
+    const autostartCompile = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        "compile",
+        join(suite, "plugins"),
+        "--to",
+        "antigravity",
+        "--out",
+        autostartOut,
+        "--bridge-self",
+        "--stdio-env-proxy",
+        "--token-file",
+        tokenFile,
+        "--autostart-hub",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(autostartCompile.status).toBe(0);
+    const compiledMcp = JSON.parse(
+      readFileSync(join(autostartOut, "plugin-a", "mcp_config.json"), "utf8"),
+    ) as { mcpServers: Record<string, { args?: string[] }> };
+    const alphaArgs = compiledMcp.mcpServers.read?.args ?? [];
+    const b64Idx = alphaArgs.indexOf("--autostart-b64");
+    expect(b64Idx).toBeGreaterThan(-1);
+    const decoded = JSON.parse(
+      Buffer.from(alphaArgs[b64Idx + 1] ?? "", "base64").toString("utf8"),
+    ) as string[];
+    expect(decoded).toContain("serve");
+    expect(decoded).toContain("--config");
+    expect(decoded).toContain("--token-file");
+    expect(decoded).toContain(tokenFile);
+    expect(decoded).toContain("--token-env");
+    expect(decoded).toContain("SHARED_TEST_TOKEN");
+  });
+
+  it("runs hooks init, list, install, test (allow + deny), and uninstall end-to-end", () => {
+    const repo = makeTempDir("litemcp-cli-hooks-");
+
+    // Pre-seed a user setting in .claude/settings.json to verify non-destructive merge/uninstall.
+    mkdirSync(join(repo, ".claude"), { recursive: true });
+    writeFileSync(
+      join(repo, ".claude", "settings.json"),
+      JSON.stringify({ theme: "dark", permissions: { allow: ["Bash(git status)"] } }, null, 2),
+    );
+
+    const initRes = spawnSync(process.execPath, [CLI_PATH, "hooks", "init", repo, "--json"], {
+      encoding: "utf8",
+    });
+    expect(initRes.status).toBe(0);
+    const initJson = JSON.parse(initRes.stdout) as {
+      path: string;
+      created: boolean;
+      config: { version: number; hooks: Array<{ id: string }> };
+    };
+    expect(initJson.created).toBe(true);
+    expect(existsSync(initJson.path)).toBe(true);
+    expect(initJson.config.hooks.map((h) => h.id)).toContain("block-no-verify");
+
+    const initRefuse = spawnSync(process.execPath, [CLI_PATH, "hooks", "init", repo], {
+      encoding: "utf8",
+    });
+    expect(initRefuse.status).toBe(1);
+
+    const listBefore = spawnSync(process.execPath, [CLI_PATH, "hooks", "list", repo, "--json"], {
+      encoding: "utf8",
+    });
+    expect(listBefore.status).toBe(0);
+    const listBeforeJson = JSON.parse(listBefore.stdout) as {
+      hooks: Array<{ id: string; enabled: boolean }>;
+      installedHarnesses: Array<{ harness: string; installed: boolean }>;
+    };
+    expect(listBeforeJson.hooks.length).toBeGreaterThanOrEqual(4);
+    expect(listBeforeJson.installedHarnesses.every((h) => !h.installed)).toBe(true);
+
+    const dryInstall = spawnSync(
+      process.execPath,
+      [CLI_PATH, "hooks", "install", repo, "--harnesses", "claude-code,cursor", "--dry-run"],
+      { encoding: "utf8" },
+    );
+    expect(dryInstall.status).toBe(0);
+    expect(dryInstall.stdout).toContain("[dry-run]");
+    expect(existsSync(join(repo, ".cursor", "hooks.json"))).toBe(false);
+
+    const installRes = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        "hooks",
+        "install",
+        repo,
+        "--harnesses",
+        "claude-code,cursor",
+        "--bridge-self",
+        "--json",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(installRes.status).toBe(0);
+    const installJson = JSON.parse(installRes.stdout) as {
+      dryRun: boolean;
+      harnesses: Array<{ harness: string; written: boolean }>;
+    };
+    expect(installJson.dryRun).toBe(false);
+    expect(installJson.harnesses.map((h) => h.harness)).toEqual(["claude-code", "cursor"]);
+    expect(existsSync(join(repo, ".litemcp", "dispatch-claude-code.json"))).toBe(true);
+    expect(existsSync(join(repo, ".cursor", "hooks.json"))).toBe(true);
+
+    const listAfter = spawnSync(process.execPath, [CLI_PATH, "hooks", "list", repo, "--json"], {
+      encoding: "utf8",
+    });
+    expect(listAfter.status).toBe(0);
+    const listAfterJson = JSON.parse(listAfter.stdout) as {
+      installedHarnesses: Array<{ harness: string; installed: boolean }>;
+    };
+    expect(
+      listAfterJson.installedHarnesses.find((h) => h.harness === "claude-code")?.installed,
+    ).toBe(true);
+    expect(listAfterJson.installedHarnesses.find((h) => h.harness === "cursor")?.installed).toBe(
+      true,
+    );
+
+    const denyRes = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        "hooks",
+        "test",
+        repo,
+        "--event",
+        "beforeShell",
+        "--command",
+        "git commit --no-verify -m x",
+        "--json",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(denyRes.status).toBe(0);
+    const denyJson = JSON.parse(denyRes.stdout) as {
+      decision: string;
+      matchedHookIds: string[];
+    };
+    expect(denyJson.decision).toBe("deny");
+    expect(denyJson.matchedHookIds).toContain("block-no-verify");
+
+    const allowRes = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        "hooks",
+        "test",
+        repo,
+        "--event",
+        "beforeShell",
+        "--command",
+        "git status",
+        "--json",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(allowRes.status).toBe(0);
+    const allowJson = JSON.parse(allowRes.stdout) as { decision: string };
+    expect(allowJson.decision).toBe("allow");
+
+    const protectedRes = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        "hooks",
+        "test",
+        repo,
+        "--event",
+        "preToolUse",
+        "--tool",
+        "write_file",
+        "--path",
+        ".env.local",
+        "--json",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(protectedRes.status).toBe(0);
+    const protectedJson = JSON.parse(protectedRes.stdout) as { decision: string };
+    expect(protectedJson.decision).toBe("deny");
+
+    const fixturePath = join(repo, "fixture.json");
+    writeFileSync(
+      fixturePath,
+      JSON.stringify({
+        hookEventName: "PreToolUse",
+        toolCall: { name: "run_command", args: { CommandLine: "git reset --hard HEAD~1" } },
+      }),
+    );
+    const fixtureRes = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        "hooks",
+        "test",
+        repo,
+        "--event",
+        "beforeShell",
+        "--harness",
+        "antigravity",
+        "--fixture",
+        fixturePath,
+        "--json",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(fixtureRes.status).toBe(0);
+    const fixtureJson = JSON.parse(fixtureRes.stdout) as { decision: string };
+    expect(fixtureJson.decision).toBe("deny");
+
+    const uninstallRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, "hooks", "uninstall", repo, "--harnesses", "claude-code,cursor", "--json"],
+      { encoding: "utf8" },
+    );
+    expect(uninstallRes.status).toBe(0);
+    const uninstallJson = JSON.parse(uninstallRes.stdout) as {
+      filesModified: string[];
+      filesRemoved: string[];
+    };
+    expect(uninstallJson.filesModified).toContain(join(repo, ".claude", "settings.json"));
+    expect(uninstallJson.filesRemoved).toContain(
+      join(repo, ".litemcp", "dispatch-claude-code.json"),
+    );
+
+    const claudeAfter = JSON.parse(
+      readFileSync(join(repo, ".claude", "settings.json"), "utf8"),
+    ) as Record<string, unknown>;
+    expect(claudeAfter.theme).toBe("dark");
+    expect(claudeAfter.hooks).toBeUndefined();
+
+    const missingEvent = spawnSync(process.execPath, [CLI_PATH, "hooks", "test", repo], {
+      encoding: "utf8",
+    });
+    expect(missingEvent.status).toBe(1);
   });
 });

@@ -69,6 +69,53 @@ export {
   parseFrontmatter,
   serializeFrontmatter,
 } from "./frontmatter.ts";
+export {
+  BUILTIN_HOOK_CATALOG,
+  evaluateBuiltinHook,
+  isBuiltinHookId,
+  type PrekRunner,
+  type PrekRunResult,
+} from "./hooks/builtins.ts";
+export {
+  compileStandaloneManifest,
+  createDefaultHooksConfig,
+  DEFAULT_HOOKS_CONFIG_FILES,
+  type InitStandaloneHooksConfigOptions,
+  type InitStandaloneHooksConfigResult,
+  initStandaloneHooksConfig,
+  readStandaloneHooksConfig,
+  resolveHookEvents,
+  resolveHooksConfigPath,
+} from "./hooks/config.ts";
+export {
+  type HarnessInstallEntry,
+  HOOK_CAPABLE_HARNESSES,
+  type HookCapableHarness,
+  type InstalledHarnessStatus,
+  type InstallRepoHooksOptions,
+  type InstallRepoHooksResult,
+  installRepoHooks,
+  isHookCapableHarness,
+  isLitemcpManagedCommand,
+  type ListRepoHooksEntry,
+  type ListRepoHooksResult,
+  listRepoHooks,
+  type UninstallRepoHooksOptions,
+  type UninstallRepoHooksResult,
+  uninstallRepoHooks,
+} from "./hooks/install.ts";
+export {
+  type TestRepoHooksOptions,
+  type TestRepoHooksResult,
+  testRepoHooks,
+} from "./hooks/test-runner.ts";
+export {
+  BUILTIN_HOOK_IDS,
+  type BuiltinHookId,
+  type BuiltinHookMeta,
+  type StandaloneHookSpec,
+  type StandaloneHooksConfig,
+} from "./hooks/types.ts";
 export { createLogger, type Logger, type LogLevel } from "./logger.ts";
 export {
   type DispatchManifest,
@@ -77,7 +124,34 @@ export {
   dispatchHooks,
   mergeHookResults,
   runHookDispatchCli,
+  targetMatchesInput,
 } from "./runtime/dispatch.ts";
+export {
+  assertSafeRelayUrl,
+  DEFAULT_EVENT_HISTORY,
+  DEFAULT_WAIT_TIMEOUT_MS,
+  EventBus,
+  type EventBusOptions,
+  type EventFilter,
+  type HubEvent,
+  isValidTopic,
+  isValidTopicFilter,
+  isWebhookProvider,
+  type ListEventsOptions,
+  MAX_EVENT_PAYLOAD_BYTES,
+  MAX_EVENT_SUBSCRIBERS,
+  MAX_WAIT_TIMEOUT_MS,
+  matchesTopic,
+  normalizeWebhookEvent,
+  type PublishEventInput,
+  type RelayClientHandle,
+  type RelayClientOptions,
+  startEventRelayClient,
+  verifyWebhookSignature,
+  type WaitEventOptions,
+  type WebhookProvider,
+  type WebhookSecrets,
+} from "./runtime/events.ts";
 export {
   type BridgeHookOptions,
   bridgeHook,
