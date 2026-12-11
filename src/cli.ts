@@ -17,6 +17,9 @@ import {
 } from "./registry/manager.ts";
 import { buildSparseIndex } from "./registry/store.ts";
 import type { RegistryConfig } from "./registry/types.ts";
+import { buildExpertsFromSource, routeQuery } from "./router/moe.ts";
+import { resolveDecisionProvider } from "./router/providers.ts";
+import type { DecisionProviderId } from "./router/types.ts";
 import { runHookDispatchCli } from "./runtime/dispatch.ts";
 import { runHookBridgeCli } from "./runtime/hook.ts";
 import { type HeaderEnvMapping, runMcpProxyStdio } from "./runtime/proxy.ts";
@@ -47,6 +50,22 @@ const VALID_EVENTS = new Set<CanonicalHookEvent>([
   "postToolUse",
   "stop",
 ]);
+const VALID_DECISION_PROVIDERS = new Set<DecisionProviderId>([
+  "lexical",
+  "clef",
+  "jev",
+  "gemini-decision",
+]);
+
+function parseDecisionProvider(value: string | undefined): DecisionProviderId | undefined {
+  if (!value) return undefined;
+  if (!VALID_DECISION_PROVIDERS.has(value as DecisionProviderId)) {
+    throw new Error(
+      `Invalid --provider "${value}". Expected one of: lexical, clef, jev, gemini-decision.`,
+    );
+  }
+  return value as DecisionProviderId;
+}
 
 function parseHarness(value: string | undefined, flag: string): HarnessId {
   if (!value || !VALID_HARNESSES.has(value as HarnessId)) {
@@ -87,6 +106,7 @@ Usage:
   litemcp graph [workspace-dir] [--json]
   litemcp audit [workspace-dir] [--json]
   litemcp publish-index <suite-dir> [--out <path>] [--name <name>] [--git-url <url>] [--git-ref <sha>] [--json]
+  litemcp route <query> --source <suite-or-index> [--provider lexical|clef|jev|gemini-decision] [--top-k-experts <n>] [--top-k-tools <n>] [--threshold <f>] [--include-write] [--include-privileged] [--json]
 `;
 }
 
@@ -716,6 +736,84 @@ async function runPublishIndexCommand(args: ParsedArgs): Promise<void> {
   );
 }
 
+function parseOptionalNumberFlag(
+  flags: Map<string, string | boolean>,
+  key: string,
+): number | undefined {
+  const raw = stringFlag(flags, key);
+  if (raw === undefined) return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    throw new Error(`Invalid --${key} "${raw}". Expected a finite number.`);
+  }
+  return parsed;
+}
+
+function parseOptionalBoolFlag(
+  flags: Map<string, string | boolean>,
+  key: string,
+): boolean | undefined {
+  const raw = flags.get(key);
+  if (raw === undefined) return undefined;
+  if (typeof raw === "boolean") return raw;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1") return true;
+  if (normalized === "false" || normalized === "0") return false;
+  throw new Error(`Invalid --${key} "${raw}". Expected true or false.`);
+}
+
+async function runRouteCommand(args: ParsedArgs): Promise<void> {
+  const query = args.positional[1]?.trim();
+  if (!query) throw new Error("route requires <query>");
+  const source = stringFlag(args.flags, "source");
+  if (!source) throw new Error("route requires --source <suite-or-index>");
+
+  const providerId = parseDecisionProvider(stringFlag(args.flags, "provider"));
+  const topKExperts = parseOptionalNumberFlag(args.flags, "top-k-experts");
+  const topKTools = parseOptionalNumberFlag(args.flags, "top-k-tools");
+  const threshold = parseOptionalNumberFlag(args.flags, "threshold");
+  const includeWrite = parseOptionalBoolFlag(args.flags, "include-write");
+  const includePrivileged = parseOptionalBoolFlag(args.flags, "include-privileged");
+
+  const experts = buildExpertsFromSource(source);
+  const provider = resolveDecisionProvider({ provider: providerId });
+  const decision = await routeQuery(
+    experts,
+    {
+      query,
+      topKExperts,
+      topKTools,
+      threshold,
+      includeWrite,
+      includePrivileged,
+    },
+    provider,
+  );
+
+  if (args.flags.get("json") === true) {
+    process.stdout.write(`${JSON.stringify(decision, null, 2)}\n`);
+    return;
+  }
+
+  process.stdout.write(
+    `Provider: ${decision.provider} (${decision.latencyMs}ms) | write=${decision.policyFlags.requiresWrite} (${decision.policyFlags.writeScore.toFixed(2)}) privileged=${decision.policyFlags.requiresPrivileged} (${decision.policyFlags.privilegedScore.toFixed(2)})\n`,
+  );
+  if (decision.activatedExperts.length === 0) {
+    process.stdout.write("Activated experts: (none)\n");
+    return;
+  }
+  process.stdout.write(`Activated experts (${decision.activatedExperts.length}):\n`);
+  for (const expert of decision.activatedExperts) {
+    const toolsText =
+      expert.tools.length > 0
+        ? ` tools=[${expert.tools.map((t) => `${t.name}:${t.score.toFixed(2)}`).join(", ")}]`
+        : "";
+    process.stdout.write(
+      `  - ${expert.name} (score=${expert.score.toFixed(2)}, tiers=${expert.tiers.join(",")})${toolsText}\n`,
+    );
+  }
+}
+
 async function main(): Promise<void> {
   const args = parseCliArgs(process.argv.slice(2));
   const subcommand = args.positional[0];
@@ -767,6 +865,9 @@ async function main(): Promise<void> {
       return;
     case "publish-index":
       await runPublishIndexCommand(args);
+      return;
+    case "route":
+      await runRouteCommand(args);
       return;
     default:
       throw new Error(`Unknown subcommand "${subcommand}".\n\n${usage()}`);

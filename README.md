@@ -67,9 +67,9 @@ flowchart LR
       <p><code>src/hooks/</code> · <code>litemcp hooks</code></p>
     </td>
     <td width="50%" valign="top">
-      <h3>Loopback HTTP MCP hub &amp; proxy</h3>
-      <p>Host shared read-tier suite handlers and stdio backends once on <code>127.0.0.1</code> with Bearer auth, detached <code>--autostart</code>, and OAuth 2.1 PKCE via <code>litemcp serve</code> and <code>litemcp mcp-proxy</code>.</p>
-      <p><code>src/runtime/serve.ts</code> · <code>src/runtime/proxy.ts</code></p>
+      <h3>Loopback HTTP MCP hub &amp; MoE router</h3>
+      <p>Host shared suite handlers and stdio backends once on <code>127.0.0.1</code> with Bearer auth, detached <code>--autostart</code>, OAuth 2.1 PKCE, and a 2-tier MoE Decision Router (<code>POST /route</code> + fixed 3-tool <code>/mcp/_router</code>) for KV-cache-safe lazy schema loading.</p>
+      <p><code>src/runtime/serve.ts</code> · <code>src/router/</code></p>
     </td>
   </tr>
   <tr>
@@ -116,6 +116,9 @@ node ./src/cli.ts hooks install . --bridge-self
 node ./src/cli.ts hooks test . --event beforeShell --command "git commit --no-verify -m x"
 node ./src/cli.ts hooks list .
 node ./src/cli.ts hooks uninstall .
+
+# 8. Route a query through the 2-tier MoE Decision Router
+node ./src/cli.ts route "open a pull request and check vercel deployment" --source ~/code/tickit/registry/index.json --json
 ```
 
 > **Skip manual Antigravity token setup with `--stdio-env-proxy`:** By default, Antigravity plugins do not expand OS environment variables in `url`/`headers` and start disabled until you fill in their `variables` form. Pass `--stdio-env-proxy` (and optional `--token-file`) to rewrite env-gated HTTP servers to stdio `litemcp mcp-proxy` calls that read credentials from `process.env` or owner-only token files at runtime, keeping every plugin enabled immediately with zero secrets written to `mcp_config.json`.
@@ -185,7 +188,7 @@ const suite = compileSuite("/path/to/marketplace", {
   - `--header <Name=Val>` / `--header-env <Name=ENV>`: additional static or env-sourced request headers.
   - `--autostart <cmd>` / `--autostart-b64 <b64>`: shell command or base64-encoded JSON argv array spawned detached (once per endpoint via an exclusive lockfile) when `/health` refuses connection (`--health-url`, `--startup-timeout-ms`).
   - `--oauth`, `--oauth-client-id <id>`, `--oauth-scope <scope>`, `--oauth-timeout-ms <ms>`: enable centralized loopback OAuth 2.1 PKCE authentication with `0600` token caching.
-- `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>]`: host a canonical loopback (`127.0.0.1`) Streamable HTTP MCP and event hub (`/mcp/<server>`, `/events`, `/events/wait`, `/events/stream`, `/webhooks/<provider>`, `/health`, `/shutdown`) serving `.litemcp/suite.json` `hub.entry` read-tier handlers, stdio backends, an in-memory bounded event bus (SSE + long-poll waiters), optional HMAC-verified webhooks (`LITEMCP_WEBHOOK_SECRET_GITHUB|VERCEL|DIGITALOCEAN`), and optional `wss://` relay ingestion (`LITEMCP_RELAY_URL` / `LITEMCP_RELAY_TOKEN`).
+- `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>]`: host a canonical loopback (`127.0.0.1`) Streamable HTTP MCP and event hub (`/mcp/<server>`, `/mcp/_router`, `POST /route`, `/events`, `/events/wait`, `/events/stream`, `/webhooks/<provider>`, `/health`, `/shutdown`) serving `.litemcp/suite.json` `hub.entry` read-tier handlers, stdio backends, a built-in 2-tier MoE Decision Router (fixed 3-tool `/mcp/_router` + Bearer-protected `POST /route`), an in-memory bounded event bus (SSE + long-poll waiters), optional HMAC-verified webhooks (`LITEMCP_WEBHOOK_SECRET_GITHUB|VERCEL|DIGITALOCEAN`), and optional `wss://` relay ingestion (`LITEMCP_RELAY_URL` / `LITEMCP_RELAY_TOKEN`).
 - `litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>] [--json]`: verify Node.js version, compiled manifests, dispatcher target scripts, token sources, and HTTP `/health` reachability.
 - `litemcp hooks <subcommand>`: manage standalone repository hooks (`litemcp.hooks.json` or `.litemcp/hooks.json`) and in-process built-in guards (`block-no-verify`, `protected-paths`, `shell-denylist`, `secret-pattern-guard`, `prek-on-edit`).
   - `litemcp hooks init [repo-dir] [--config <path>] [--harnesses a,b] [--force] [--json]`: create a starter `litemcp.hooks.json` with core safety guards enabled (`prek-on-edit` included disabled as opt-in).
@@ -199,6 +202,7 @@ const suite = compileSuite("/path/to/marketplace", {
 - `litemcp graph [workspace-dir] [--json]`: display the resolved plugin, MCP server, and hook dependency DAG.
 - `litemcp audit [workspace-dir] [--json]`: verify SHA-256 tree integrity across locked packages and check declared `peerBinaries` on `PATH`.
 - `litemcp publish-index <suite-dir> [--out <path>] [--name <name>] [--git-url <url>] [--git-ref <sha>] [--json]`: generate a static sparse registry `index.json` from a canonical plugin suite.
+- `litemcp route <query> --source <suite-or-index> [--provider lexical|clef|jev|gemini-decision] [--top-k-experts <n>] [--top-k-tools <n>] [--threshold <f>] [--include-write] [--include-privileged] [--json]`: run 2-tier MoE expert/tool gating with policy flags (`requiresWrite`, `requiresPrivileged`) and monotonic expert accumulation against a canonical plugin suite or sparse registry index.
 - `litemcp hook --from <harness> --to <harness> [options] (-- <command...> | --cmd-b64 <b64>)`: runtime stdin/stdout bridge.
   - `--event <event>`: expected canonical hook event (`sessionStart`, `beforePrompt`, `beforeShell`, `beforeMcp`, `afterShell`, `afterMcp`, `afterFileEdit`, `preToolUse`, `postToolUse`, `stop`).
   - `--plugin-root <dir>`: sets `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, and `CLAUDE_PLUGIN_ROOT` in the child environment.

@@ -183,6 +183,37 @@ export type {
   WorkspaceManifest,
 } from "./registry/types.ts";
 export {
+  buildExpertsFromSource,
+  buildExpertsFromSparseIndex,
+  createMetaRouterHandler,
+  type MetaRouterHandlerOptions,
+  routeQuery,
+} from "./router/moe.ts";
+export {
+  type ClefDecisionProviderOptions,
+  createClefDecisionProvider,
+  createGeminiDecisionProvider,
+  createJevDecisionProvider,
+  createLexicalDecisionProvider,
+  type GeminiDecisionProviderOptions,
+  type JevDecisionProviderOptions,
+  type ResolveDecisionProviderOptions,
+  resolveDecisionProvider,
+} from "./router/providers.ts";
+export type {
+  ActivatedExpert,
+  ActivatedTool,
+  DecisionProvider,
+  DecisionProviderId,
+  DecisionQuestion,
+  DecisionScore,
+  ExpertToolInfo,
+  McpExpert,
+  RouteDecision,
+  RoutePolicyFlags,
+  RouteRequest,
+} from "./router/types.ts";
+export {
   type DispatchManifest,
   type DispatchOptions,
   type DispatchTarget,

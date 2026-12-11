@@ -43,6 +43,13 @@ node ./src/cli.ts graph .
 node ./src/cli.ts audit .
 ```
 
+MoE Decision Router CLI and loopback hub usage:
+
+```sh
+node ./src/cli.ts route "open a pull request and check vercel deployment" --source ~/code/tickit/registry/index.json --json
+curl -sS -X POST http://127.0.0.1:47821/route -H "Authorization: Bearer $OPS_MCP_TOKEN" -H "Content-Type: application/json" -d '{"query":"check vercel deployment logs"}'
+```
+
 ## Rollback
 
 - **Code regression in `dev`:** Open a revert PR targeting `dev` (`git revert <sha>`) and merge once `verify` passes on both Ubuntu and Windows.
@@ -55,6 +62,7 @@ node ./src/cli.ts audit .
 - `OPS_MCP_TOKEN` or `--token-env <ENV>`: Shared Bearer secret for loopback HTTP MCP calls, read from OS `process.env` at runtime. Never write literal tokens into `mcp_config.json`, `hooks.json`, or logs.
 - `--token-file <path>` (e.g. `~/.ops/serve.token` or `~/.litemcp/serve.token`): Local owner-only (`0600`) token file created when no env var is exported. Rotate by stopping the hub (`POST /shutdown`), deleting or replacing the token file, and restarting `litemcp serve` (or allowing `--autostart` to recreate/reload it).
 - OAuth 2.1 cache (`~/.litemcp/oauth-cache.json` or `$XDG_CONFIG_HOME/litemcp/oauth-cache.json`): Stores PKCE access and refresh tokens with `0600` permissions keyed by upstream resource URL. Rotate or clear by deleting the file and triggering a fresh browser consent flow on the next MCP request.
+- Optional remote MoE decision provider credentials (only required when overriding the default zero-network `lexical` provider via `--provider`): `CLEF_DECISION_URL` / `CLEF_API_KEY`, `JEV_API_KEY` (`JEV_DECISION_URL`), and `GEMINI_API_KEY` (`GEMINI_DECISION_URL`). Never log or persist API keys in compiled manifests.
 
 ## Monitoring and alerts
 

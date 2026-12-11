@@ -21,6 +21,10 @@ import {
 } from "../adapters/shared.ts";
 import { discoverPlugins, readPlugin } from "../compiler.ts";
 import { createLogger } from "../logger.ts";
+import type { McpPermissionTier } from "../registry/types.ts";
+import { createMetaRouterHandler, routeQuery } from "../router/moe.ts";
+import { resolveDecisionProvider } from "../router/providers.ts";
+import type { DecisionProvider, ExpertToolInfo, McpExpert, RouteRequest } from "../router/types.ts";
 import type { CanonicalMcpServer } from "../types.ts";
 import {
   EventBus,
@@ -58,6 +62,8 @@ export interface ServeHubOptions {
   port?: number | undefined;
   backends?: StdioBackendSpec[] | undefined;
   handlers?: Record<string, RpcHandler> | undefined;
+  routerExperts?: McpExpert[] | undefined;
+  decisionProvider?: DecisionProvider | undefined;
   requestTimeoutMs?: number | undefined;
   eventBus?: EventBus | undefined;
   webhookSecrets?: WebhookSecrets | undefined;
@@ -565,6 +571,79 @@ function sendJson(
   res.end(JSON.stringify(body));
 }
 
+function inferHubServerTiers(serverName: string): McpPermissionTier[] {
+  const lower = serverName.toLowerCase();
+  if (lower.includes("privileged") || lower.includes("admin")) return ["privileged"];
+  if (lower.includes("write") || lower.includes("mutate")) return ["write"];
+  if (lower.includes("read")) return ["read"];
+  return ["write"];
+}
+
+function parseToolsListResult(rpcResponse: unknown): ExpertToolInfo[] {
+  if (!rpcResponse || typeof rpcResponse !== "object" || Array.isArray(rpcResponse)) {
+    return [];
+  }
+  const rec = rpcResponse as Record<string, unknown>;
+  const result = rec.result;
+  if (!result || typeof result !== "object" || Array.isArray(result)) {
+    return [];
+  }
+  const rawTools = (result as Record<string, unknown>).tools;
+  if (!Array.isArray(rawTools)) return [];
+
+  const tools: ExpertToolInfo[] = [];
+  for (const item of rawTools) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const toolObj = item as Record<string, unknown>;
+    if (typeof toolObj.name !== "string" || !toolObj.name.trim()) continue;
+    const description = typeof toolObj.description === "string" ? toolObj.description : undefined;
+    const inputSchema =
+      toolObj.inputSchema &&
+      typeof toolObj.inputSchema === "object" &&
+      !Array.isArray(toolObj.inputSchema)
+        ? (toolObj.inputSchema as Record<string, unknown>)
+        : undefined;
+    tools.push({
+      name: toolObj.name,
+      ...(description !== undefined ? { description } : {}),
+      ...(inputSchema !== undefined ? { inputSchema } : {}),
+    });
+  }
+  return tools;
+}
+
+function parseRouteRequestBody(raw: unknown): RouteRequest | string {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return "route body must be a JSON object";
+  }
+  const rec = raw as Record<string, unknown>;
+  const query = typeof rec.query === "string" ? rec.query.trim() : "";
+  if (!query) {
+    return "route body requires non-empty string query";
+  }
+  return {
+    query,
+    topKExperts:
+      typeof rec.topKExperts === "number" && Number.isFinite(rec.topKExperts)
+        ? rec.topKExperts
+        : undefined,
+    topKTools:
+      typeof rec.topKTools === "number" && Number.isFinite(rec.topKTools)
+        ? rec.topKTools
+        : undefined,
+    threshold:
+      typeof rec.threshold === "number" && Number.isFinite(rec.threshold)
+        ? rec.threshold
+        : undefined,
+    includeWrite: typeof rec.includeWrite === "boolean" ? rec.includeWrite : undefined,
+    includePrivileged:
+      typeof rec.includePrivileged === "boolean" ? rec.includePrivileged : undefined,
+    activeExperts: Array.isArray(rec.activeExperts)
+      ? rec.activeExperts.filter((item): item is string => typeof item === "string")
+      : undefined,
+  };
+}
+
 export interface ServeHubHandle {
   server: Server;
   close(): Promise<void>;
@@ -610,6 +689,77 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
     backends.set(spec.name, backend);
     handlers.set(spec.name, (msg) => backend.call(msg));
   }
+
+  const decisionProvider = options.decisionProvider ?? resolveDecisionProvider();
+  let synthesizedExpertsCache: McpExpert[] | undefined;
+
+  const getRouterExperts = async (): Promise<McpExpert[]> => {
+    if (options.routerExperts) {
+      return options.routerExperts;
+    }
+    if (synthesizedExpertsCache) {
+      return synthesizedExpertsCache;
+    }
+    const entries = [...handlers.entries()].sort(([a], [b]) => a.localeCompare(b));
+    const experts = await Promise.all(
+      entries.map(async ([name, handler]): Promise<McpExpert> => {
+        let tools: ExpertToolInfo[] = [];
+        try {
+          const response = await handler({
+            jsonrpc: "2.0",
+            id: `__litemcp_router_tools_${name}`,
+            method: "tools/list",
+            params: {},
+          });
+          tools = parseToolsListResult(response);
+        } catch {
+          tools = [];
+        }
+        return {
+          name,
+          tiers: inferHubServerTiers(name),
+          tools,
+        };
+      }),
+    );
+    synthesizedExpertsCache = experts;
+    return experts;
+  };
+
+  let routerCallSeq = 1;
+  const metaRouterHandler = createMetaRouterHandler({
+    getExperts: getRouterExperts,
+    provider: decisionProvider,
+    invokeTool: async (serverName, toolName, toolArgs) => {
+      const targetHandler = handlers.get(serverName);
+      if (!targetHandler) {
+        throw new Error(`Unknown MCP server "${serverName}"`);
+      }
+      const callId = `__litemcp_router_call_${routerCallSeq}`;
+      routerCallSeq += 1;
+      const rpcRes = await targetHandler({
+        jsonrpc: "2.0",
+        id: callId,
+        method: "tools/call",
+        params: { name: toolName, arguments: toolArgs },
+      });
+      if (rpcRes && typeof rpcRes === "object" && !Array.isArray(rpcRes)) {
+        const rec = rpcRes as Record<string, unknown>;
+        if (rec.error && typeof rec.error === "object" && !Array.isArray(rec.error)) {
+          const errObj = rec.error as Record<string, unknown>;
+          throw new Error(
+            typeof errObj.message === "string"
+              ? errObj.message
+              : `Tool call failed on server "${serverName}"`,
+          );
+        }
+        if ("result" in rec) {
+          return rec.result;
+        }
+      }
+      return rpcRes;
+    },
+  });
 
   const expectedBearer = Buffer.from(`Bearer ${options.token}`, "utf8");
   const isAuthorized = (req: IncomingMessage): boolean => {
@@ -759,6 +909,33 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
       sendJson(res, 200, { ok: true });
       options.onShutdown?.();
       void closeAll();
+      return;
+    }
+
+    if (path === "/route") {
+      if (req.method !== "POST") {
+        refuse(req, res, 405, "method not allowed", { allow: "POST" });
+        return;
+      }
+      let parsedRoute: unknown;
+      try {
+        parsedRoute = JSON.parse(await readHttpBody(req));
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON payload" });
+        return;
+      }
+      const routeRequest = parseRouteRequestBody(parsedRoute);
+      if (typeof routeRequest === "string") {
+        sendJson(res, 400, { error: routeRequest });
+        return;
+      }
+      try {
+        const experts = await getRouterExperts();
+        const decision = await routeQuery(experts, routeRequest, decisionProvider);
+        sendJson(res, 200, decision);
+      } catch (err) {
+        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      }
       return;
     }
 
@@ -921,7 +1098,7 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
 
     const match = /^\/mcp\/([A-Za-z0-9._-]+)$/.exec(path);
     const serverName = match?.[1] ?? "";
-    const handle = handlers.get(serverName);
+    const handle = serverName === "_router" ? metaRouterHandler : handlers.get(serverName);
     if (!handle) {
       refuse(req, res, 404, "unknown server");
       return;
