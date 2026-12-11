@@ -11,6 +11,7 @@
 | M5 | Canonical on-disk format and hook runtime | `.litemcp/suite.json` + `.litemcp/plugin.json` reader/writer, `canonical` source/target, and `--from canonical` hook pass-through pass CI | 2026-12-10 |
 | M6 | Unified hub module and Cursor suite target | `litemcp serve` hosts `hub.entry` read handlers in-process; `--to cursor` compiles full canonical suites cleanly without external `ops serve` | 2026-12-12 |
 | M7 | Standalone repository hooks and built-in guards | `litemcp hooks init|install|uninstall|list|test`, 5 in-process built-in guards, and non-destructive 5-harness merge/uninstall pass CI | 2026-12-14 |
+| M8 | Decentralized package registry and DAG lockfile | `litemcp.json`, `litemcp.lock`, flat DAG solver, `~/.litemcp/store`, `add|remove|install|graph|audit|publish-index`, and permission escalation audit pass CI | 2026-12-14 |
 
 ```mermaid
 gantt
@@ -30,6 +31,8 @@ gantt
   E-06 Unified serve hub and Cursor suite :done, e06, 2026-12-10, 3d
   section M7 Standalone Repo Hooks
   E-07 Standalone repo hooks and built-ins :done, e07, 2026-12-10, 2d
+  section M8 Decentralized Registry
+  E-08 Decentralized package registry and DAG lockfile :done, e08, 2026-12-10, 2d
 ```
 
 ## Definition of done
@@ -362,4 +365,37 @@ Register `litemcp hooks <init|install|uninstall|list|test>` in `src/cli.ts`, exp
 **Acceptance criteria**
 
 - [x] `litemcp hooks init|list|install|test|uninstall` pass CLI integration tests in `src/cli.test.ts`.
+- [x] `pnpm run check && pnpm run build` pass cleanly with zero runtime dependencies.
+
+## E-08 Decentralized package registry, flat DAG resolver, and content-addressed lockfile
+
+Enable selective plugin and MCP server installation across canonical suites, SHA-pinned Git repositories, and the official MCP Registry with flat single-version DAG resolution, content-addressed caching, and permission-escalation auditing.
+
+### T-021 Implement registry core, SemVer solver, SHA-256 store, and DAG resolver
+
+- **Milestone:** M8
+- **Depends on:** T-013
+- **Traces:** FR-15, NFR-04, ARCHITECTURE.md §5 Containers, ADR-0009
+- **Estimate:** 2d
+
+Extend `CanonicalPlugin` (`dependencies`, `peerBinaries`), create `src/registry/{types,semver,integrity,store,resolver,manager}.ts` implementing static sparse indexes (`buildSparseIndex`), content-addressed local/SHA-pinned-git/MCP-Registry materialization, flat single-version DAG resolution with cycle and MCP server collision detection, `litemcp.json` / `litemcp.lock` persistence, and permission-escalation + `peerBinaries` auditing.
+
+**Acceptance criteria**
+
+- [x] Flat DAG solver resolves transitive dependencies in topological order and rejects SemVer conflicts, cycles, MCP server collisions, and floating Git refs.
+- [x] `installDependencies` enforces `--frozen-lockfile` and SHA-256 tree integrity checks cleanly.
+- [x] Covered by `src/registry/registry.test.ts`.
+
+### T-022 Wire registry CLI commands, exports, ADR-0009, and documentation
+
+- **Milestone:** M8
+- **Depends on:** T-021
+- **Traces:** FR-15, NFR-05, ADR-0009
+- **Estimate:** 4h
+
+Register `litemcp add|remove|install|graph|audit|publish-index` in `src/cli.ts`, export all `src/registry/*` APIs from `src/index.ts`, add CLI E2E coverage in `src/cli.test.ts`, add `docs/adr/0009-decentralized-package-registry-and-dag-lockfile.md`, and sync `README.md`, `ARCHITECTURE.md`, `TODO.md`, and `docs/runbook.md`.
+
+**Acceptance criteria**
+
+- [x] `publish-index`, `add`, `install --frozen-lockfile`, `graph`, `audit`, and `remove` pass CLI E2E tests in `src/cli.test.ts`.
 - [x] `pnpm run check && pnpm run build` pass cleanly with zero runtime dependencies.

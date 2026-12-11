@@ -193,6 +193,12 @@ const suite = compileSuite("/path/to/marketplace", {
   - `litemcp hooks uninstall [repo-dir] [--harnesses a,b] [--dry-run] [--json]`: remove only litemcp-managed hook entries and compiled `.litemcp/dispatch-*.json` manifests while preserving unrelated settings and user hooks.
   - `litemcp hooks list [repo-dir] [--config <path>] [--json]`: display configured hooks and per-harness installation status.
   - `litemcp hooks test [repo-dir] --event <canonical-event> [--command <cmd>] [--path <file>] [--tool <name>] [--fixture <json-file>] [--config <path>] [--harness <harness>] [--json]`: evaluate configured hooks in-process against synthetic inputs or a raw harness JSON fixture and report decision, exit code, matched hook IDs, and duration.
+- `litemcp add <spec> [workspace-dir] [--name <pkg>] [--registry <name=url>]... [--json]`: add a plugin (`<name>@<range>`, `file:<path>`, `git+<url>#<40-char-sha>`) or official MCP Registry server (`mcp:<server>@<ver>`) to `litemcp.json`, solve the flat single-version DAG, update `litemcp.lock`, and report permission changes.
+- `litemcp remove <name> [workspace-dir] [--json]`: remove a root dependency from `litemcp.json`, re-solve the DAG, and prune orphaned transitive packages from `litemcp.lock`.
+- `litemcp install [workspace-dir] [--frozen-lockfile] [--to <harness>] [--out <dir>] [--multiplex] [--json]`: resolve and materialize workspace dependencies into `~/.litemcp/store` (or verify `litemcp.lock` strictly under `--frozen-lockfile`), optionally compiling resolved bundles to target harnesses.
+- `litemcp graph [workspace-dir] [--json]`: display the resolved plugin, MCP server, and hook dependency DAG.
+- `litemcp audit [workspace-dir] [--json]`: verify SHA-256 tree integrity across locked packages and check declared `peerBinaries` on `PATH`.
+- `litemcp publish-index <suite-dir> [--out <path>] [--name <name>] [--git-url <url>] [--git-ref <sha>] [--json]`: generate a static sparse registry `index.json` from a canonical plugin suite.
 - `litemcp hook --from <harness> --to <harness> [options] (-- <command...> | --cmd-b64 <b64>)`: runtime stdin/stdout bridge.
   - `--event <event>`: expected canonical hook event (`sessionStart`, `beforePrompt`, `beforeShell`, `beforeMcp`, `afterShell`, `afterMcp`, `afterFileEdit`, `preToolUse`, `postToolUse`, `stop`).
   - `--plugin-root <dir>`: sets `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, and `CLAUDE_PLUGIN_ROOT` in the child environment.

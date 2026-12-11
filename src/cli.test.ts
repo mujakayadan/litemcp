@@ -464,4 +464,78 @@ describe("litemcp CLI", () => {
     });
     expect(missingEvent.status).toBe(1);
   });
+
+  it("runs publish-index, add, install --frozen-lockfile, graph, audit, and remove end-to-end", () => {
+    const storeDir = makeTempDir("litemcp-cli-store-");
+    const env = { ...process.env, LITEMCP_STORE_DIR: storeDir };
+    const suite = makeTempDir("litemcp-cli-suite-");
+    const coreDir = join(suite, "plugins", "core");
+    const appDir = join(suite, "plugins", "app");
+    mkdirSync(join(coreDir, ".litemcp"), { recursive: true });
+    mkdirSync(join(appDir, ".litemcp"), { recursive: true });
+    writeFileSync(
+      join(coreDir, ".litemcp", "plugin.json"),
+      JSON.stringify({ name: "core", version: "1.0.0" }),
+    );
+    writeFileSync(
+      join(appDir, ".litemcp", "plugin.json"),
+      JSON.stringify({ name: "app", version: "1.2.0", dependencies: { core: "^1.0.0" } }),
+    );
+    mkdirSync(join(suite, ".litemcp"), { recursive: true });
+    writeFileSync(
+      join(suite, ".litemcp", "suite.json"),
+      JSON.stringify({ name: "demo", plugins: ["plugins/core", "plugins/app"] }),
+    );
+
+    const indexPath = join(suite, "registry", "index.json");
+    const pub = spawnSync(
+      process.execPath,
+      [CLI_PATH, "publish-index", suite, "--out", indexPath, "--name", "demo"],
+      { encoding: "utf8", env },
+    );
+    expect(pub.status).toBe(0);
+    expect(pub.stdout).toContain("Published sparse index");
+
+    const ws = makeTempDir("litemcp-cli-ws-");
+    const addRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, "add", "app@^1.0.0", ws, "--registry", `demo=${indexPath}`, "--json"],
+      { encoding: "utf8", env },
+    );
+    expect(addRes.status).toBe(0);
+    const added = JSON.parse(addRes.stdout) as { graph: { order: string[] } };
+    expect(added.graph.order).toEqual(["core", "app"]);
+
+    const instRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, "install", ws, "--frozen-lockfile", "--json"],
+      { encoding: "utf8", env },
+    );
+    expect(instRes.status).toBe(0);
+
+    const graphRes = spawnSync(process.execPath, [CLI_PATH, "graph", ws], {
+      encoding: "utf8",
+      env,
+    });
+    expect(graphRes.status).toBe(0);
+    expect(graphRes.stdout).toContain("app@1.2.0");
+    expect(graphRes.stdout).toContain("core@1.0.0");
+
+    const auditRes = spawnSync(process.execPath, [CLI_PATH, "audit", ws, "--json"], {
+      encoding: "utf8",
+      env,
+    });
+    expect(auditRes.status).toBe(0);
+    const auditJson = JSON.parse(auditRes.stdout) as { ok: boolean; checkedPackages: number };
+    expect(auditJson.ok).toBe(true);
+    expect(auditJson.checkedPackages).toBe(2);
+
+    const rmRes = spawnSync(process.execPath, [CLI_PATH, "remove", "app", ws, "--json"], {
+      encoding: "utf8",
+      env,
+    });
+    expect(rmRes.status).toBe(0);
+    const rmJson = JSON.parse(rmRes.stdout) as { graph: { order: string[] } };
+    expect(rmJson.graph.order).toEqual([]);
+  });
 });
