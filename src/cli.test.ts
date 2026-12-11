@@ -538,4 +538,167 @@ describe("litemcp CLI", () => {
     const rmJson = JSON.parse(rmRes.stdout) as { graph: { order: string[] } };
     expect(rmJson.graph.order).toEqual([]);
   });
+
+  it("routes queries via `litemcp route` against a sparse registry index", () => {
+    const dir = makeTempDir("litemcp-cli-route-");
+    const indexPath = join(dir, "index.json");
+    writeFileSync(
+      indexPath,
+      JSON.stringify(
+        {
+          version: 1,
+          name: "test-index",
+          generatedAt: "2026-12-10T00:00:00Z",
+          packages: {
+            "ops-github": [
+              {
+                name: "ops-github",
+                version: "1.0.0",
+                description: "GitHub repositories, pull requests, issues, and CI workflows",
+                source: "file:./plugins/ops-github",
+                integrity: "sha256-0000",
+                permissions: {
+                  mcpServers: ["ops-github"],
+                  mcpTiers: ["read", "write"],
+                  hookEvents: [],
+                },
+                provides: {
+                  mcpServers: ["ops-github"],
+                  rules: 0,
+                  skills: 0,
+                  agents: 0,
+                  hooks: 0,
+                },
+              },
+            ],
+            "ops-vercel": [
+              {
+                name: "ops-vercel",
+                version: "1.0.0",
+                description: "Vercel deployments, preview builds, domains, and runtime logs",
+                source: "file:./plugins/ops-vercel",
+                integrity: "sha256-1111",
+                permissions: {
+                  mcpServers: ["ops-vercel"],
+                  mcpTiers: ["read"],
+                  hookEvents: [],
+                },
+                provides: {
+                  mcpServers: ["ops-vercel"],
+                  rules: 0,
+                  skills: 0,
+                  agents: 0,
+                  hooks: 0,
+                },
+              },
+            ],
+            "ops-iam-admin": [
+              {
+                name: "ops-iam-admin",
+                version: "1.0.0",
+                description: "Privileged AWS IAM root admin role and secret rotation",
+                source: "file:./plugins/ops-iam-admin",
+                integrity: "sha256-2222",
+                permissions: {
+                  mcpServers: ["ops-iam-admin"],
+                  mcpTiers: ["privileged"],
+                  hookEvents: [],
+                },
+                provides: {
+                  mcpServers: ["ops-iam-admin"],
+                  rules: 0,
+                  skills: 0,
+                  agents: 0,
+                  hooks: 0,
+                },
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+    );
+
+    const routeJsonRes = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        "route",
+        "open a pull request and check vercel deployment",
+        "--source",
+        indexPath,
+        "--provider",
+        "lexical",
+        "--top-k-experts",
+        "3",
+        "--json",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(routeJsonRes.status).toBe(0);
+    const decision = JSON.parse(routeJsonRes.stdout) as {
+      provider: string;
+      activatedExperts: Array<{ name: string; score: number }>;
+      policyFlags: { requiresWrite: boolean; requiresPrivileged: boolean };
+      monotonicExperts: string[];
+    };
+    expect(decision.provider).toBe("lexical");
+    const names = decision.activatedExperts.map((e) => e.name);
+    expect(names).toContain("ops-github");
+    expect(names).toContain("ops-vercel");
+    expect(names).not.toContain("ops-iam-admin");
+    expect(decision.monotonicExperts).toEqual(names);
+
+    // Privileged expert filtered by default, included when --include-privileged is set
+    const privBlocked = spawnSync(
+      process.execPath,
+      [CLI_PATH, "route", "rotate iam admin secrets", "--source", indexPath, "--json"],
+      { encoding: "utf8" },
+    );
+    expect(privBlocked.status).toBe(0);
+    const privBlockedJson = JSON.parse(privBlocked.stdout) as {
+      activatedExperts: Array<{ name: string }>;
+    };
+    expect(privBlockedJson.activatedExperts.map((e) => e.name)).not.toContain("ops-iam-admin");
+
+    const privAllowed = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        "route",
+        "rotate iam admin secrets",
+        "--source",
+        indexPath,
+        "--include-privileged",
+        "--json",
+      ],
+      { encoding: "utf8" },
+    );
+    expect(privAllowed.status).toBe(0);
+    const privAllowedJson = JSON.parse(privAllowed.stdout) as {
+      activatedExperts: Array<{ name: string }>;
+      policyFlags: { requiresPrivileged: boolean };
+    };
+    expect(privAllowedJson.policyFlags.requiresPrivileged).toBe(true);
+    expect(privAllowedJson.activatedExperts.map((e) => e.name)).toContain("ops-iam-admin");
+
+    // Human-readable output mode
+    const textRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, "route", "check vercel deployment", "--source", indexPath],
+      { encoding: "utf8" },
+    );
+    expect(textRes.status).toBe(0);
+    expect(textRes.stdout).toContain("Provider: lexical");
+    expect(textRes.stdout).toContain("ops-vercel");
+
+    // Error on invalid provider
+    const badProvider = spawnSync(
+      process.execPath,
+      [CLI_PATH, "route", "hello", "--source", indexPath, "--provider", "invalid-provider"],
+      { encoding: "utf8" },
+    );
+    expect(badProvider.status).toBe(1);
+  });
 });

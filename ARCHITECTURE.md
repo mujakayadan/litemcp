@@ -17,7 +17,8 @@
 - Single-plugin and suite discovery and compilation (`litemcp inspect`, `litemcp compile`), including `--multiplex` hook dispatch generation (`_litemcp-dispatcher` + `.litemcp-hooks.json`) and first-class Cursor suite compilation (`--to cursor`).
 - Runtime hook normalization, filtering, subprocess execution, and stdout/exit-code serialization (`litemcp hook`, `litemcp dispatch`, `runUniversalHook`), supporting both `--from canonical` and target-native hooks.
 - Standalone repository hooks (`litemcp.hooks.json` / `.litemcp/hooks.json`), five in-process built-in guards (`block-no-verify`, `protected-paths`, `shell-denylist`, `secret-pattern-guard`, `prek-on-edit`), non-destructive cross-harness installation/uninstallation across Claude Code, Cursor, Antigravity, Gemini CLI, and Codex, and local hook simulation (`litemcp hooks init|install|uninstall|list|test`).
-- Canonical loopback Streamable HTTP MCP hub (`litemcp serve`) hosting in-process suite read modules (`hub.entry`) plus managed stdio backends on `127.0.0.1` with constant-time Bearer token enforcement and DNS-rebinding guards.
+- Canonical loopback Streamable HTTP MCP hub (`litemcp serve`) hosting in-process suite read modules (`hub.entry`), managed stdio backends, and a built-in 2-tier MoE Decision Router (`POST /route` and fixed 3-tool `/mcp/_router`) on `127.0.0.1` with constant-time Bearer token enforcement and DNS-rebinding guards.
+- Two-tier MoE Decision Router (`src/router/`, `litemcp route`) supporting zero-network deterministic lexical scoring by default plus pluggable remote decision APIs (`clef`, `jev`, `gemini-decision`), permission-tier gating (`read`, `write`, `privileged`), and monotonic expert accumulation for KV-cache-safe lazy schema loading.
 - Stdio-to-Streamable-HTTP MCP proxy (`litemcp mcp-proxy`) with `process.env` / `0600` token-file resolution, detached daemon auto-start on `/health` refusal, and centralized OAuth 2.1 PKCE browser authentication on upstream `401` challenges.
 - `--stdio-env-proxy` compile mode eliminating per-plugin `variables` forms in Antigravity so plugins load enabled immediately with zero secrets stored on disk.
 - Workstation health diagnostics (`litemcp doctor`) and structured severity/summary logging in CLI compilation output.
@@ -63,6 +64,8 @@
 | FR-12 | Host both in-process suite read-tier handlers (`hub.entry`) and standalone stdio backends in one unified `litemcp serve` process | Developer | Must |
 | FR-13 | Compile canonical suites cleanly to Cursor (`--to cursor`) including `.cursor-plugin/`, `mcp.json`, `hooks/hooks.json`, and `rules/*.mdc` with zero bespoke workspace loaders | Developer | Must |
 | FR-14 | Configure, install non-destructively, uninstall, inspect, and test standalone repository hooks (`litemcp hooks`) with in-process built-in guardrails across Claude Code, Cursor, Antigravity, Gemini CLI, and Codex | Developer | Must |
+| FR-15 | Resolve, lock, audit, and install plugins and MCP servers via static sparse indexes, SHA-pinned Git sources, and the official MCP Registry (`litemcp add|remove|install|graph|audit|publish-index`) | Developer | Must |
+| FR-16 | Route user queries across MCP experts and tools using 2-tier MoE gating, policy flags, and KV-cache-safe lazy schema loading via `litemcp route`, `POST /route`, and fixed 3-tool `/mcp/_router` | Developer and Harness | Must |
 
 ### Non-functional
 
@@ -168,9 +171,9 @@ flowchart TB
 
 ### Canonical HTTP MCP Hub
 
-- **Responsibility:** Expose shared MCP servers—both in-process suite read-tier handlers loaded from `.litemcp/suite.json` (`hub.entry`) and configured stdio backends—over loopback Streamable HTTP (`/mcp/<name>`, `/health`, `/shutdown`), enforcing `Host`, `Origin`, and constant-time Bearer checks.
-- **Technology:** `node:http` and `node:crypto` (`timingSafeEqual`) in `src/runtime/serve.ts`.
-- **Interfaces:** `litemcp serve --config <path> [--port 47821] [--token-file <path>]`.
+- **Responsibility:** Expose shared MCP servers—both in-process suite read-tier handlers loaded from `.litemcp/suite.json` (`hub.entry`) and configured stdio backends—over loopback Streamable HTTP (`/mcp/<name>`, `/mcp/_router`, `POST /route`, `/health`, `/shutdown`), enforcing `Host`, `Origin`, and constant-time Bearer checks. Synthesizes experts lazily from mounted servers for the 2-tier MoE Decision Router and dispatches `call_routed_tool` directly to mounted routes.
+- **Technology:** `node:http` and `node:crypto` (`timingSafeEqual`) in `src/runtime/serve.ts`, plus `src/router/{types,providers,moe}.ts`.
+- **Interfaces:** `litemcp serve --config <path> [--port 47821] [--token-file <path>]` and `litemcp route <query> --source <suite-or-index>`.
 - **Data owned:** Loopback bearer token file (`~/.litemcp/serve.token`, mode `0600`) and in-memory backend MCP sessions.
 - **Scaling unit:** Single long-lived local background process on `127.0.0.1`.
 
@@ -295,9 +298,12 @@ erDiagram
   - `litemcp hooks uninstall [repo-dir] [--harnesses a,b] [--dry-run] [--json]`
   - `litemcp hooks list [repo-dir] [--config <path>] [--json]`
   - `litemcp hooks test [repo-dir] --event <canonical-event> [--command <cmd>] [--path <file>] [--tool <name>] [--fixture <json-file>] [--config <path>] [--harness <harness>] [--json]`
+  - `litemcp route <query> --source <suite-or-index> [--provider lexical|clef|jev|gemini-decision] [--top-k-experts <n>] [--top-k-tools <n>] [--threshold <f>] [--include-write] [--include-privileged] [--json]`
 - **Loopback HTTP endpoints (`litemcp serve`):**
   - `GET /health` -> `200 { pid, port, servers, events: { lastSeq, subscribers } }` (loopback host required, unauthenticated health check with non-sensitive metadata)
   - `POST /mcp/<server>` -> `200` JSON-RPC response or `202` empty batch notification ack (`Authorization: Bearer <token>` required)
+  - `POST /mcp/_router` -> fixed 3-tool KV-cache-safe MCP meta-router (`route_experts`, `discover_experts`, `call_routed_tool`, `Authorization: Bearer <token>` required)
+  - `POST /route` -> accepts `RouteRequest` JSON and returns `200 RouteDecision` JSON (`Authorization: Bearer <token>` required)
   - `POST /events` / `GET /events` -> publish or list bounded hub events (`Authorization: Bearer <token>` required)
   - `GET /events/wait` -> blocking event waiter (`?topic=...&afterSeq=...&timeoutMs=...`, `Authorization: Bearer <token>` required)
   - `GET /events/stream` -> Server-Sent Events stream (`?topic=...&afterSeq=...` or `Last-Event-ID`, `Authorization: Bearer <token>` required)
@@ -307,7 +313,7 @@ erDiagram
 
 ## 10. Security
 
-- **Authentication and authorization:** Every `/mcp/*`, `/events*`, and `/shutdown` request to `litemcp serve` validates `Authorization: Bearer <token>` using `crypto.timingSafeEqual` over UTF-8 byte buffers of matched length. Webhook routes (`/webhooks/<provider>`) verify provider HMAC signatures with `crypto.timingSafeEqual` over raw bytes and fail closed (`404`) when unconfigured.
+- **Authentication and authorization:** Every `/mcp/*` (including `/mcp/_router`), `/route`, `/events*`, and `/shutdown` request to `litemcp serve` validates `Authorization: Bearer <token>` using `crypto.timingSafeEqual` over UTF-8 byte buffers of matched length. Webhook routes (`/webhooks/<provider>`) verify provider HMAC signatures with `crypto.timingSafeEqual` over raw bytes and fail closed (`404`) when unconfigured.
 - **Secrets management:** Bearer tokens and OAuth tokens are resolved exclusively from `process.env` or owner-only (`0600`) token files at runtime. Compiled manifests (`mcp_config.json`, `.mcp.json`, `config.toml`) never receive secret values.
 - **Network controls:** Loopback HTTP servers (`litemcp serve` and the PKCE OAuth callback server) bind strictly to `127.0.0.1`, reject browser `Origin: http(s)://*` requests (`403 Forbidden`), and require `Host` matching `127.0.0.1:<port>` or `localhost:<port>` to prevent DNS-rebinding attacks.
 - **Subprocess and input hygiene:** Child hooks and proxy autostart commands pass explicit argv arrays where possible or base64-encoded command strings without unescaped shell interpolation; malformed JSON returns JSON-RPC `-32700 Parse error`.
@@ -398,6 +404,7 @@ erDiagram
 | [0007](docs/adr/0007-unified-in-process-and-stdio-mcp-hub.md) | Unified in-process and stdio loopback HTTP MCP hub (`litemcp serve`) | Accepted |
 | [0008](docs/adr/0008-standalone-repo-hooks-and-builtins.md) | Standalone repository hooks (`litemcp hooks`) and in-process built-in guards | Accepted |
 | [0009](docs/adr/0009-decentralized-package-registry-and-dag-lockfile.md) | Decentralized package registry, flat DAG resolver, and content-addressed lockfile (`litemcp.json` / `litemcp.lock`) | Accepted |
+| [0010](docs/adr/0010-moe-decision-router-and-lazy-schema-loading.md) | Two-tier MoE Decision Router and KV-cache-safe lazy schema loading (`/mcp/_router`, `POST /route`, `litemcp route`) | Accepted |
 
 ## 18. Risks
 
