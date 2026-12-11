@@ -580,4 +580,194 @@ export async function buildHubHandlers(ctx: HubContext) {
     });
     expect(hostStatus).toBe(403);
   });
+
+  it("exposes Bearer-protected POST /route and fixed 3-tool POST /mcp/_router wired to mounted handlers", async () => {
+    const hub = createServeHub({
+      token: "router-hub-token",
+      port: 0,
+      handlers: {
+        "ops-github": (msg) => {
+          if (msg.id === undefined) return undefined;
+          if (msg.method === "tools/list") {
+            return {
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                tools: [
+                  {
+                    name: "create_pull_request",
+                    description: "Open a GitHub pull request on a repository",
+                    inputSchema: { type: "object", properties: { title: { type: "string" } } },
+                  },
+                  {
+                    name: "list_issues",
+                    description: "List open GitHub issues",
+                  },
+                ],
+              },
+            };
+          }
+          if (msg.method === "tools/call") {
+            const params = msg.params as { name?: string; arguments?: Record<string, unknown> };
+            return {
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: `github:${params.name}:${String(params.arguments?.title ?? "")}`,
+                  },
+                ],
+              },
+            };
+          }
+          return { jsonrpc: "2.0", id: msg.id, result: {} };
+        },
+        "ops-vercel": (msg) => {
+          if (msg.id === undefined) return undefined;
+          if (msg.method === "tools/list") {
+            return {
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                tools: [
+                  {
+                    name: "list_deployments",
+                    description: "Inspect Vercel deployment status and build logs",
+                  },
+                ],
+              },
+            };
+          }
+          return { jsonrpc: "2.0", id: msg.id, result: {} };
+        },
+      },
+    });
+    activeHubs.push(hub);
+
+    await new Promise<void>((resolve, reject) => {
+      hub.server.once("error", reject);
+      hub.server.listen(0, "127.0.0.1", () => resolve());
+    });
+
+    const addr = hub.server.address();
+    if (!addr || typeof addr === "string") throw new Error("Missing server address");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // POST /route rejects unauthenticated requests with 401
+    const unauthRoute = await fetch(`${baseUrl}/route`, {
+      method: "POST",
+      body: JSON.stringify({ query: "open a github pull request" }),
+    });
+    expect(unauthRoute.status).toBe(401);
+
+    // POST /mcp/_router rejects unauthenticated requests with 401
+    const unauthRouter = await fetch(`${baseUrl}/mcp/_router`, {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(unauthRouter.status).toBe(401);
+
+    // POST /route with Bearer token returns 200 RouteDecision from lazily synthesized hub experts
+    const routeRes = await fetch(`${baseUrl}/route`, {
+      method: "POST",
+      headers: { Authorization: "Bearer router-hub-token" },
+      body: JSON.stringify({
+        query: "open a github pull request and check vercel deployment",
+        activeExperts: ["ops-memory"],
+      }),
+    });
+    expect(routeRes.status).toBe(200);
+    const decision = (await routeRes.json()) as {
+      provider: string;
+      activatedExperts: Array<{ name: string; tools: Array<{ name: string }> }>;
+      monotonicExperts: string[];
+    };
+    expect(decision.provider).toBe("lexical");
+    const activatedNames = decision.activatedExperts.map((e) => e.name);
+    expect(activatedNames).toContain("ops-github");
+    expect(activatedNames).toContain("ops-vercel");
+    expect(
+      decision.activatedExperts.find((e) => e.name === "ops-github")?.tools.map((t) => t.name),
+    ).toContain("create_pull_request");
+    expect(decision.monotonicExperts[0]).toBe("ops-memory");
+    expect(decision.monotonicExperts).toContain("ops-github");
+
+    // POST /route rejects missing query with 400 and GET /route with 405
+    const badRoute = await fetch(`${baseUrl}/route`, {
+      method: "POST",
+      headers: { Authorization: "Bearer router-hub-token" },
+      body: JSON.stringify({ query: "   " }),
+    });
+    expect(badRoute.status).toBe(400);
+
+    const wrongMethod = await fetch(`${baseUrl}/route`, {
+      method: "GET",
+      headers: { Authorization: "Bearer router-hub-token" },
+    });
+    expect(wrongMethod.status).toBe(405);
+
+    // POST /mcp/_router tools/list returns the fixed 3-tool surface
+    const toolsListRes = await fetch(`${baseUrl}/mcp/_router`, {
+      method: "POST",
+      headers: { Authorization: "Bearer router-hub-token" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(toolsListRes.status).toBe(200);
+    const toolsListJson = (await toolsListRes.json()) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    expect(toolsListJson.result.tools.map((t) => t.name)).toEqual([
+      "route_experts",
+      "discover_experts",
+      "call_routed_tool",
+    ]);
+
+    // POST /mcp/_router tools/call route_experts
+    const routeCallRes = await fetch(`${baseUrl}/mcp/_router`, {
+      method: "POST",
+      headers: { Authorization: "Bearer router-hub-token" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "route_experts",
+          arguments: { query: "inspect vercel deployment logs" },
+        },
+      }),
+    });
+    expect(routeCallRes.status).toBe(200);
+    const routeCallJson = (await routeCallRes.json()) as {
+      result: { structuredContent: { activatedExperts: Array<{ name: string }> } };
+    };
+    expect(routeCallJson.result.structuredContent.activatedExperts.map((e) => e.name)).toContain(
+      "ops-vercel",
+    );
+
+    // POST /mcp/_router tools/call call_routed_tool dispatches to mounted hub handler
+    const invokeRes = await fetch(`${baseUrl}/mcp/_router`, {
+      method: "POST",
+      headers: { Authorization: "Bearer router-hub-token" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "call_routed_tool",
+          arguments: {
+            server: "ops-github",
+            tool: "create_pull_request",
+            arguments: { title: "feat: add router" },
+          },
+        },
+      }),
+    });
+    expect(invokeRes.status).toBe(200);
+    const invokeJson = (await invokeRes.json()) as {
+      result: { content: Array<{ type: string; text: string }> };
+    };
+    expect(invokeJson.result.content[0]?.text).toBe("github:create_pull_request:feat: add router");
+  });
 });

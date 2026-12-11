@@ -12,6 +12,7 @@
 | M6 | Unified hub module and Cursor suite target | `litemcp serve` hosts `hub.entry` read handlers in-process; `--to cursor` compiles full canonical suites cleanly without external `ops serve` | 2026-12-12 |
 | M7 | Standalone repository hooks and built-in guards | `litemcp hooks init|install|uninstall|list|test`, 5 in-process built-in guards, and non-destructive 5-harness merge/uninstall pass CI | 2026-12-14 |
 | M8 | Decentralized package registry and DAG lockfile | `litemcp.json`, `litemcp.lock`, flat DAG solver, `~/.litemcp/store`, `add|remove|install|graph|audit|publish-index`, and permission escalation audit pass CI | 2026-12-14 |
+| M9 | Two-tier MoE Decision Router and lazy schema loading | `src/router/`, `POST /route`, fixed 3-tool `/mcp/_router`, `litemcp route`, and ADR-0010 pass CI | 2026-12-15 |
 
 ```mermaid
 gantt
@@ -33,6 +34,8 @@ gantt
   E-07 Standalone repo hooks and built-ins :done, e07, 2026-12-10, 2d
   section M8 Decentralized Registry
   E-08 Decentralized package registry and DAG lockfile :done, e08, 2026-12-10, 2d
+  section M9 MoE Decision Router
+  E-09 Two-tier MoE Decision Router and lazy schema loading :done, e09, 2026-12-10, 2d
 ```
 
 ## Definition of done
@@ -398,4 +401,38 @@ Register `litemcp add|remove|install|graph|audit|publish-index` in `src/cli.ts`,
 **Acceptance criteria**
 
 - [x] `publish-index`, `add`, `install --frozen-lockfile`, `graph`, `audit`, and `remove` pass CLI E2E tests in `src/cli.test.ts`.
+- [x] `pnpm run check && pnpm run build` pass cleanly with zero runtime dependencies.
+
+## E-09 Two-tier MoE Decision Router and KV-cache-safe lazy schema loading
+
+Route natural-language queries across MCP experts and tools in two fast stages with permission-tier policy flags, pluggable decision providers, and a fixed 3-tool meta-router surface that preserves prompt KV-cache prefix monotonicity.
+
+### T-023 Implement MoE router core, decision providers, and 3-tool meta-router handler
+
+- **Milestone:** M9
+- **Depends on:** T-008, T-021
+- **Traces:** FR-16, NFR-04, ARCHITECTURE.md §5 Containers, ADR-0010
+- **Estimate:** 1d
+
+Create `src/router/types.ts`, `src/router/providers.ts` (`lexical`, `clef`, `jev`, `gemini-decision`, `resolveDecisionProvider`), and `src/router/moe.ts` (`routeQuery`, `buildExpertsFromSparseIndex`, `buildExpertsFromSource`, `createMetaRouterHandler`).
+
+**Acceptance criteria**
+
+- [x] `routeQuery` executes Tier 1 expert + policy gating and Tier 2 tool gating with monotonic `monotonicExperts` accumulation and tier filtering (`includeWrite`, `includePrivileged`).
+- [x] `createMetaRouterHandler` exposes a fixed 3-tool JSON-RPC surface (`route_experts`, `discover_experts`, `call_routed_tool`).
+- [x] Covered by `src/router/router.test.ts`.
+
+### T-024 Wire MoE router into `litemcp serve`, `litemcp route` CLI, exports, ADR-0010, and docs
+
+- **Milestone:** M9
+- **Depends on:** T-023
+- **Traces:** FR-16, NFR-05, ADR-0010
+- **Estimate:** 4h
+
+Mount `/mcp/_router` and Bearer-protected `POST /route` in `src/runtime/serve.ts` with lazy expert synthesis from mounted handlers/backends, register `litemcp route` in `src/cli.ts`, export all `src/router/*` APIs from `src/index.ts`, add `docs/adr/0010-moe-decision-router-and-lazy-schema-loading.md`, and sync `README.md`, `ARCHITECTURE.md`, `TODO.md`, and `docs/runbook.md`.
+
+**Acceptance criteria**
+
+- [x] `POST /route` and `POST /mcp/_router` enforce Bearer auth and dispatch `call_routed_tool` to mounted hub handlers in `src/runtime/serve.test.ts`.
+- [x] `litemcp route` passes CLI E2E tests against a sparse index in `src/cli.test.ts`.
 - [x] `pnpm run check && pnpm run build` pass cleanly with zero runtime dependencies.
