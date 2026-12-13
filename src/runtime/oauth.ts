@@ -21,7 +21,7 @@ const DEFAULT_OAUTH_TIMEOUT_MS = 120_000;
 const DEFAULT_DEVICE_POLL_INTERVAL_S = 5;
 
 export const DEFAULT_CIMD_CLIENT_ID =
-  "https://raw.githubusercontent.com/mujakayadan/litemcp/main/oauth/client.json";
+  "https://cdn.jsdelivr.net/gh/mujakayadan/litemcp@main/oauth/client.json";
 
 export interface CachedOAuthEntry {
   resource: string;
