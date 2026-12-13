@@ -432,7 +432,7 @@ async function runMcpProxyCommand(args: ParsedArgs): Promise<void> {
 }
 
 async function runApproveCommand(args: ParsedArgs): Promise<void> {
-  const sub = args.positional[0];
+  const sub = args.positional[1];
   const asJson = args.flags.get("json") === true;
   switch (sub) {
     case "enroll": {
@@ -469,7 +469,7 @@ async function runApproveCommand(args: ParsedArgs): Promise<void> {
       return;
     }
     case "revoke": {
-      const id = args.positional[1];
+      const id = args.positional[2];
       if (!id) throw new Error("approve revoke requires <id>");
       const removed = revokePasskey(id);
       if (asJson) {
