@@ -7,8 +7,10 @@ import { parseFrontmatter } from "../frontmatter.ts";
 import { type DispatchManifest, dispatchHooks } from "../runtime/dispatch.ts";
 import type { CanonicalPlugin } from "../types.ts";
 import { buildAntigravityDispatchTargets, compileToAntigravity } from "./antigravity.ts";
-import { compileToCodex } from "./codex.ts";
+import { compileToCodex, readCodexPlugin } from "./codex.ts";
+import { compileToCopilot, readCopilotPlugin } from "./copilot.ts";
 import { buildCursorDispatchTargets, compileToCursor, writeCursorDispatcher } from "./cursor.ts";
+import { compileToGeminiCli, readGeminiCliPlugin } from "./gemini.ts";
 
 const tempDirs: string[] = [];
 
@@ -811,5 +813,67 @@ MODE = "read"
 
     const targets = buildAntigravityDispatchTargets([{ plugin, outDir: out }], "reference");
     expect(targets[0]?.mcpServerHints).toEqual(["ops-digitalocean_read", "ops-digitalocean_write"]);
+  });
+
+  it("compiles and reads back custom subagents across Codex, Gemini CLI, and Copilot", () => {
+    const src = makeTempDir("litemcp-agents-src-");
+    const codexOut = makeTempDir("litemcp-agents-codex-");
+    const geminiOut = makeTempDir("litemcp-agents-gemini-");
+    const copilotOut = makeTempDir("litemcp-agents-copilot-");
+
+    const plugin: CanonicalPlugin = {
+      name: "ops-review",
+      version: "1.0.0",
+      description: "Review agents",
+      sourceDir: src,
+      sourceHarness: "canonical",
+      mcpServers: [],
+      hooks: [],
+      rules: [],
+      skills: [],
+      agents: [
+        {
+          name: "security-reviewer",
+          description: "Read-only security reviewer.",
+          readonly: true,
+          model: "gpt-5.4",
+          tools: ["read", "search"],
+          prompt: "Audit changed files for security issues.\nNever edit files.",
+          sourcePath: join(src, "agents", "security-reviewer.md"),
+        },
+      ],
+    };
+
+    const codexRes = compileToCodex(plugin, { target: "codex", outDir: codexOut });
+    const codexToml = readFileSync(
+      join(codexOut, ".codex", "agents", "security-reviewer.toml"),
+      "utf8",
+    );
+    expect(codexToml).toContain('name = "security-reviewer"');
+    expect(codexToml).toContain('sandbox_mode = "read-only"');
+    expect(codexToml).toContain('model = "gpt-5.4"');
+    expect(codexRes.warnings.some((w) => w.component === "agents")).toBe(true);
+    const codexRoundTrip = readCodexPlugin(codexOut);
+    expect(codexRoundTrip.agents).toHaveLength(1);
+    expect(codexRoundTrip.agents[0]?.readonly).toBe(true);
+    expect(codexRoundTrip.agents[0]?.prompt).toContain("Audit changed files");
+
+    const geminiRes = compileToGeminiCli(plugin, { target: "gemini-cli", outDir: geminiOut });
+    expect(geminiRes.warnings.some((w) => w.component === "agents")).toBe(false);
+    expect(existsSync(join(geminiOut, "agents", "security-reviewer.md"))).toBe(true);
+    const geminiRoundTrip = readGeminiCliPlugin(geminiOut);
+    expect(geminiRoundTrip.agents).toHaveLength(1);
+    expect(geminiRoundTrip.agents[0]?.name).toBe("security-reviewer");
+    expect(geminiRoundTrip.agents[0]?.tools).toEqual(["read", "search"]);
+
+    const copilotRes = compileToCopilot(plugin, { target: "copilot", outDir: copilotOut });
+    expect(copilotRes.warnings.some((w) => w.component === "agents")).toBe(false);
+    expect(existsSync(join(copilotOut, ".github", "agents", "security-reviewer.agent.md"))).toBe(
+      true,
+    );
+    const copilotRoundTrip = readCopilotPlugin(copilotOut);
+    expect(copilotRoundTrip.agents).toHaveLength(1);
+    expect(copilotRoundTrip.agents[0]?.name).toBe("security-reviewer");
+    expect(copilotRoundTrip.agents[0]?.tools).toEqual(["read", "search"]);
   });
 });
