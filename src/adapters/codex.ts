@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type {
+  CanonicalHookEntry,
   CanonicalMcpServer,
   CanonicalPlugin,
   CanonicalRule,
@@ -10,6 +11,7 @@ import type {
   McpVariable,
 } from "../types.ts";
 import {
+  copyPluginRuntime,
   ensureDir,
   readCommandMarkdownSkills,
   readSkillsDirectory,
@@ -21,11 +23,13 @@ import {
 
 /** Detect whether a directory is a Codex bundle (`.codex/config.toml` or standalone `AGENTS.md` + `skills/`). */
 export function isCodexPluginDir(dir: string): boolean {
+  if (existsSync(join(dir, ".codex-plugin", "plugin.json"))) return true;
   if (existsSync(join(dir, ".codex", "config.toml"))) return true;
   const hasOtherManifest =
     existsSync(join(dir, ".cursor-plugin")) ||
     existsSync(join(dir, ".claude-plugin")) ||
-    existsSync(join(dir, "plugin.json"));
+    existsSync(join(dir, "plugin.json")) ||
+    existsSync(join(dir, ".mcp.json"));
   return !hasOtherManifest && existsSync(join(dir, "AGENTS.md"));
 }
 
@@ -191,7 +195,12 @@ function addVariableIfMissing(vars: McpVariable[], name: string): void {
 export function readCodexPlugin(pluginDir: string): CanonicalPlugin {
   const sourceDir = resolve(pluginDir);
   const tomlPath = join(sourceDir, ".codex", "config.toml");
-  const mcpServers = existsSync(tomlPath) ? parseCodexMcpToml(readFileSync(tomlPath, "utf8")) : [];
+  const pluginMcpPath = join(sourceDir, ".mcp.json");
+  const mcpServers = existsSync(pluginMcpPath)
+    ? parseCodexPluginMcpJson(readFileSync(pluginMcpPath, "utf8"))
+    : existsSync(tomlPath)
+      ? parseCodexMcpToml(readFileSync(tomlPath, "utf8"))
+      : [];
 
   const rules: CanonicalRule[] = [];
   const agentsMd = join(sourceDir, "AGENTS.md");
@@ -255,20 +264,230 @@ function renderCodexServerToml(server: CanonicalMcpServer, runtimeRoot: string):
   return lines.join("\n");
 }
 
-/** Compile a canonical plugin into a Codex bundle (`AGENTS.md`, `skills/`, `.codex/config.toml`). */
+function parseCodexPluginMcpJson(text: string): CanonicalMcpServer[] {
+  const root = JSON.parse(text) as { mcpServers?: Record<string, unknown> };
+  const entries = root.mcpServers;
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) return [];
+  return Object.entries(entries).flatMap(([name, value]) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    const entry = value as Record<string, unknown>;
+    const server: CanonicalMcpServer = { name };
+    if (typeof entry.command === "string") server.command = entry.command;
+    if (Array.isArray(entry.args)) {
+      server.args = entry.args.filter((arg): arg is string => typeof arg === "string");
+    }
+    if (typeof entry.cwd === "string") server.cwd = entry.cwd;
+    if (typeof entry.url === "string") server.url = entry.url;
+    if (entry.env && typeof entry.env === "object" && !Array.isArray(entry.env)) {
+      server.env = Object.fromEntries(
+        Object.entries(entry.env).filter(
+          (pair): pair is [string, string] => typeof pair[1] === "string",
+        ),
+      );
+    }
+    if (
+      entry.http_headers &&
+      typeof entry.http_headers === "object" &&
+      !Array.isArray(entry.http_headers)
+    ) {
+      server.headers = Object.fromEntries(
+        Object.entries(entry.http_headers).filter(
+          (pair): pair is [string, string] => typeof pair[1] === "string",
+        ),
+      );
+    }
+    const bearerTokenEnv = entry.bearer_token_env_var;
+    if (typeof bearerTokenEnv === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(bearerTokenEnv)) {
+      server.headers ??= {};
+      server.headers.Authorization = `Bearer \${env:${bearerTokenEnv}}`;
+    }
+    if (
+      entry.env_http_headers &&
+      typeof entry.env_http_headers === "object" &&
+      !Array.isArray(entry.env_http_headers)
+    ) {
+      server.headers ??= {};
+      for (const [header, envVar] of Object.entries(entry.env_http_headers)) {
+        if (typeof envVar === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(envVar)) {
+          server.headers[header] = `\${env:${envVar}}`;
+        }
+      }
+    }
+    if (entry.enabled === false) server.disabled = true;
+    return [server];
+  });
+}
+
+function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '\\"')}"`;
+}
+
+function toBase64(value: string): string {
+  return Buffer.from(value, "utf8").toString("base64");
+}
+
+function bridgeCommandPrefix(litemcpBin: string | string[] | undefined): string[] {
+  if (Array.isArray(litemcpBin) && litemcpBin.length > 0) return litemcpBin.map(shellQuote);
+  return [shellQuote(typeof litemcpBin === "string" && litemcpBin ? litemcpBin : "litemcp")];
+}
+
+function codexHookEvent(event: CanonicalHookEntry["event"]): string {
+  switch (event) {
+    case "sessionStart":
+      return "SessionStart";
+    case "beforePrompt":
+      return "UserPromptSubmit";
+    case "beforeShell":
+    case "beforeMcp":
+    case "preToolUse":
+      return "PreToolUse";
+    case "afterShell":
+    case "afterMcp":
+    case "afterFileEdit":
+    case "postToolUse":
+      return "PostToolUse";
+    case "stop":
+      return "Stop";
+    default: {
+      const exhaustive: never = event;
+      return exhaustive;
+    }
+  }
+}
+
+function codexHookMatcher(hook: CanonicalHookEntry): string | undefined {
+  if (hook.toolMatcher) return hook.toolMatcher;
+  switch (hook.event) {
+    case "beforeShell":
+    case "afterShell":
+      return "^Bash$";
+    case "beforeMcp":
+    case "afterMcp":
+      return "^mcp__.*$";
+    case "afterFileEdit":
+      return "^(apply_patch|Edit|Write)$";
+    case "sessionStart":
+    case "beforePrompt":
+    case "preToolUse":
+    case "postToolUse":
+    case "stop":
+      return undefined;
+    default: {
+      const exhaustive: never = hook.event;
+      return exhaustive;
+    }
+  }
+}
+
+function buildCodexHookCommand(
+  plugin: CanonicalPlugin,
+  hook: CanonicalHookEntry,
+  runtimeRoot: string,
+  litemcpBin: string | string[] | undefined,
+): string {
+  const command = resolveRootTokens(hook.command, runtimeRoot);
+  if (plugin.sourceHarness === "codex") return command;
+  const args = [
+    ...bridgeCommandPrefix(litemcpBin),
+    "hook",
+    "--from",
+    "codex",
+    "--to",
+    plugin.sourceHarness,
+    "--event",
+    hook.event,
+    "--plugin-root",
+    shellQuote(runtimeRoot),
+  ];
+  if ((hook.event === "beforeMcp" || hook.event === "afterMcp") && plugin.mcpServers.length > 0) {
+    args.push(
+      "--mcp-servers",
+      shellQuote(plugin.mcpServers.map((server) => server.name).join(",")),
+    );
+  }
+  if (hook.commandMatcher) args.push("--match-command-b64", toBase64(hook.commandMatcher));
+  if (hook.failClosed) args.push("--fail-closed");
+  if (/["'`$&|;<>()]/.test(command)) args.push("--cmd-b64", toBase64(command));
+  else args.push("--", command);
+  return args.join(" ");
+}
+
+function codexMcpConfig(plugin: CanonicalPlugin, runtimeRoot: string): Record<string, unknown> {
+  const mcpServers: Record<string, unknown> = {};
+  for (const server of plugin.mcpServers) {
+    const name = server.name.replaceAll("-", "_");
+    if (Object.hasOwn(mcpServers, name)) {
+      throw new Error(
+        `Codex MCP server name collision after normalization: ${server.name} -> ${name}`,
+      );
+    }
+    if (server.url) {
+      const entry: Record<string, unknown> = { type: "http", url: server.url };
+      const httpHeaders: Record<string, string> = {};
+      const envHttpHeaders: Record<string, string> = {};
+      for (const [header, value] of Object.entries(server.headers ?? {})) {
+        const bearer = value.match(/^Bearer\s+\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/);
+        const envOnly = value.match(/^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/);
+        if (header.toLowerCase() === "authorization" && bearer?.[1]) {
+          entry.bearer_token_env_var = bearer[1];
+        } else if (envOnly?.[1]) {
+          envHttpHeaders[header] = envOnly[1];
+        } else {
+          httpHeaders[header] = value;
+        }
+      }
+      if (Object.keys(httpHeaders).length > 0) entry.http_headers = httpHeaders;
+      if (Object.keys(envHttpHeaders).length > 0) entry.env_http_headers = envHttpHeaders;
+      if (server.disabled) entry.enabled = false;
+      mcpServers[name] = entry;
+      continue;
+    }
+    if (!server.command) continue;
+    const entry: Record<string, unknown> = {
+      type: "stdio",
+      command: resolveRootTokens(server.command, runtimeRoot),
+    };
+    if (server.args?.length) {
+      entry.args = server.args.map((arg) => resolveRootTokens(arg, runtimeRoot));
+    }
+    if (server.cwd) entry.cwd = resolveRootTokens(server.cwd, runtimeRoot);
+    if (server.env && Object.keys(server.env).length > 0) entry.env = server.env;
+    if (server.disabled) entry.enabled = false;
+    mcpServers[name] = entry;
+  }
+  return { mcpServers };
+}
+
+/** Compile a canonical plugin into a native Codex plugin with local config compatibility files. */
 export function compileToCodex(plugin: CanonicalPlugin, options: CompileOptions): CompileResult {
   const outDir = resolve(options.outDir);
-  const runtimeRoot = plugin.sourceDir;
+  const runtimeMode = options.runtime ?? "copy";
+  const runtimeRoot = runtimeMode === "copy" ? outDir : plugin.sourceDir;
   const filesWritten: string[] = [];
   const warnings: DiagnosticWarning[] = [];
   ensureDir(outDir);
 
-  if (plugin.hooks.length > 0) {
-    warnings.push({
-      severity: "warn",
-      component: "hooks",
-      message: `Codex does not support ${plugin.hooks.length} lifecycle hook(s); skipped.`,
+  if (runtimeMode === "copy" && plugin.sourceDir !== outDir) {
+    filesWritten.push(...copyPluginRuntime(plugin.sourceDir, outDir));
+  }
+
+  if (plugin.hooks.length > 0 && !options.skipHooks) {
+    const hooks: Record<string, Array<Record<string, unknown>>> = {};
+    plugin.hooks.forEach((hook) => {
+      const event = codexHookEvent(hook.event);
+      const command = buildCodexHookCommand(plugin, hook, runtimeRoot, options.litemcpBin);
+      const handler: Record<string, unknown> = { type: "command", command };
+      if (hook.timeoutSec !== undefined) handler.timeout = hook.timeoutSec;
+      const group: Record<string, unknown> = { hooks: [handler] };
+      const matcher = codexHookMatcher(hook);
+      if (matcher) group.matcher = matcher;
+      if (!hooks[event]) hooks[event] = [];
+      hooks[event]?.push(group);
     });
+    const hooksPath = join(outDir, "hooks", "hooks.json");
+    writeTextFile(hooksPath, `${JSON.stringify({ hooks }, null, 2)}\n`);
+    filesWritten.push(hooksPath);
   }
   if (plugin.agents.length > 0) {
     warnings.push({
@@ -283,6 +502,37 @@ export function compileToCodex(plugin: CanonicalPlugin, options: CompileOptions)
     const configPath = join(outDir, ".codex", "config.toml");
     writeTextFile(configPath, `${toml}\n`);
     filesWritten.push(configPath);
+    const mcpPath = join(outDir, ".mcp.json");
+    writeTextFile(mcpPath, `${JSON.stringify(codexMcpConfig(plugin, runtimeRoot), null, 2)}\n`);
+    filesWritten.push(mcpPath);
+  }
+
+  const description = plugin.description?.trim() || `Codex plugin ${plugin.name}.`;
+  const manifest: Record<string, unknown> = {
+    name: plugin.name,
+    version: plugin.version ?? "0.0.0",
+    description,
+    interface: {
+      displayName: plugin.displayName ?? toReadableTitle(plugin.name),
+      shortDescription: description.slice(0, 120),
+      longDescription: description,
+      developerName: plugin.author?.name ?? "litemcp",
+      category: "Productivity",
+    },
+  };
+  if (plugin.skills.length > 0) manifest.skills = "./skills/";
+  if (plugin.mcpServers.length > 0) manifest.mcpServers = "./.mcp.json";
+  if (plugin.hooks.length > 0 && !options.skipHooks) manifest.hooks = "./hooks/hooks.json";
+  const manifestPath = join(outDir, ".codex-plugin", "plugin.json");
+  writeTextFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  filesWritten.push(manifestPath);
+
+  if (plugin.rules.length > 0) {
+    warnings.push({
+      severity: "warn",
+      component: "rules",
+      message: `Codex plugin packages do not load AGENTS.md automatically; emitted ${plugin.rules.length} rule(s) for workspace use.`,
+    });
   }
 
   if (plugin.rules.length > 0) {

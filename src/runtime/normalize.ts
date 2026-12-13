@@ -47,6 +47,21 @@ const CLAUDE_EVENTS = new Set([
   "SubagentStop",
 ]);
 
+const CODEX_EVENTS = new Set([
+  "Interrupt",
+  "PermissionRequest",
+  "PostCompact",
+  "PostToolUse",
+  "PreCompact",
+  "PreToolUse",
+  "SessionEnd",
+  "SessionStart",
+  "Stop",
+  "SubagentStart",
+  "SubagentStop",
+  "UserPromptSubmit",
+]);
+
 const GEMINI_CLI_EVENTS = new Set(["BeforeTool", "AfterTool", "BeforeAgent", "SessionEnd"]);
 
 const CURSOR_EVENTS = new Set([
@@ -115,6 +130,13 @@ export function detectHarness(raw: Record<string, unknown>): HarnessId {
   }
 
   const hookEvent = asString(raw.hook_event_name);
+  if (
+    hookEvent &&
+    CODEX_EVENTS.has(hookEvent) &&
+    ("turn_id" in raw || "permission_mode" in raw || "transcript_path" in raw)
+  ) {
+    return "codex";
+  }
   if (hookEvent && CURSOR_EVENTS.has(hookEvent)) {
     return "cursor";
   }
@@ -469,6 +491,7 @@ export function normalizeHookInput(
     case "gemini-cli":
       return { ...normalizeClaude(raw, options), harness: "gemini-cli" };
     case "codex":
+      return { ...normalizeClaude(raw, options), harness: "codex" };
     case "opencode":
     case "copilot":
       return { ...normalizeCursor(raw, options.event), harness };
@@ -485,7 +508,6 @@ export function toHarnessEventName(harness: HarnessId, event: CanonicalHookEvent
     case "canonical":
       return event;
     case "cursor":
-    case "codex":
     case "opencode":
     case "copilot":
       switch (event) {
@@ -509,6 +531,28 @@ export function toHarnessEventName(harness: HarnessId, event: CanonicalHookEvent
           return "afterMCPExecution";
         case "stop":
           return "stop";
+        default: {
+          const exhaustive: never = event;
+          return exhaustive;
+        }
+      }
+    case "codex":
+      switch (event) {
+        case "sessionStart":
+          return "SessionStart";
+        case "beforePrompt":
+          return "UserPromptSubmit";
+        case "beforeShell":
+        case "beforeMcp":
+        case "preToolUse":
+          return "PreToolUse";
+        case "afterShell":
+        case "afterMcp":
+        case "afterFileEdit":
+        case "postToolUse":
+          return "PostToolUse";
+        case "stop":
+          return "Stop";
         default: {
           const exhaustive: never = event;
           return exhaustive;
@@ -625,7 +669,6 @@ export function toHarnessPayload(
       return payload;
     }
     case "cursor":
-    case "codex":
     case "opencode":
     case "copilot": {
       const payload: Record<string, unknown> = {
@@ -657,6 +700,29 @@ export function toHarnessPayload(
       if (input.resultJson !== undefined) payload.result_json = input.resultJson;
       if (input.status !== undefined) payload.status = input.status;
       if (input.loopCount !== undefined) payload.loop_count = input.loopCount;
+      return payload;
+    }
+    case "codex": {
+      const payload: Record<string, unknown> = {
+        hook_event_name: toHarnessEventName(target, input.event),
+      };
+      if (input.conversationId) payload.session_id = input.conversationId;
+      if (cwd) payload.cwd = cwd;
+      if (input.prompt !== undefined) payload.prompt = input.prompt;
+      if (input.command !== undefined) {
+        payload.tool_name = "Bash";
+        payload.tool_input = { command: input.command };
+      } else if (input.filePath !== undefined) {
+        payload.tool_name = "apply_patch";
+        payload.tool_input = { file_path: input.filePath };
+      } else if (input.mcpTool ?? input.toolName) {
+        payload.tool_name = input.mcpTool ?? input.toolName;
+        payload.tool_input = input.toolInput ?? {};
+      }
+      if (input.output !== undefined) payload.tool_response = input.output;
+      if (input.continuationActive !== undefined) {
+        payload.stop_hook_active = input.continuationActive;
+      }
       return payload;
     }
     case "antigravity": {
