@@ -26,7 +26,7 @@ LLM providers all have their own request schemas, so LiteLLM sits in front and s
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Manifest / config** | `.cursor-plugin/plugin.json` | `plugin.json` | `.claude-plugin/plugin.json` | `gemini-extension.json` | `opencode.json` | `.vscode/mcp.json` | `.codex/config.toml` |
 | **MCP servers** | `mcp.json` (`${env:X}`) | `mcp_config.json` (`${X}` + `variables`) | `.mcp.json` (`type: "http"`) | `httpUrl` in manifest | `mcp` (`local` / `remote`, `{env:X}`) | `servers` (`stdio` / `http`) | `[mcp_servers.*]` TOML |
-| **Hooks** | `hooks/hooks.json` (`beforeShellExecution`) | `hooks.json` (`PreToolUse`, `decision`) | `hooks/hooks.json` (`PreToolUse`) | `hooks/hooks.json` (`BeforeTool`) | n/a | n/a | n/a |
+| **Hooks** | `hooks/hooks.json` (`beforeShellExecution`) | `hooks.json` (`PreToolUse`, `decision`) | `hooks/hooks.json` (`PreToolUse`) | `hooks/hooks.json` (`BeforeTool`) | `.opencode/plugins/litemcp-hooks.js` (`tool.execute.*`) | `.github/hooks/hooks.json` (`preToolUse`) | `hooks/hooks.json` (`PreToolUse`) |
 | **Rules** | `rules/*.mdc` | `rules/*.md` (`trigger`) | `rules/*.md` (`paths`) + `CLAUDE.md` | `GEMINI.md` | `AGENTS.md` | `.github/copilot-instructions.md` + `*.instructions.md` | `AGENTS.md` |
 | **Skills & agents** | `skills/`, `agents/` | `skills/`, `agents/` | `skills/`, `commands/`, `agents/` | `skills/`, `commands/*.toml`, `agents/` | `.opencode/skills/`, `.opencode/agents/` | `.github/skills/`, `.github/agents/*.agent.md` | `skills/`, `prompts/`, `.codex/agents/*.toml` |
 

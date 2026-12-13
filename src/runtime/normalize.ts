@@ -473,6 +473,143 @@ function normalizeCanonical(
   };
 }
 
+const COPILOT_SHELL_TOOLS = new Set(["bash", "shell", "run_shell_command", "terminal"]);
+const COPILOT_EDIT_TOOLS = new Set(["edit", "write", "create", "str_replace_editor"]);
+const COPILOT_BUILTIN_TOOLS = new Set([
+  ...COPILOT_SHELL_TOOLS,
+  ...COPILOT_EDIT_TOOLS,
+  "view",
+  "read",
+  "grep",
+  "glob",
+  "search",
+]);
+
+function normalizeCopilot(
+  raw: Record<string, unknown>,
+  options: NormalizeOptions,
+): CanonicalHookInput {
+  const toolName = asString(raw.toolName) ?? asString(raw.tool_name);
+  const toolArgs = asRecord(raw.toolArgs ?? raw.tool_input ?? raw.args);
+  const rawEvent = asString(raw.hookEventName) ?? asString(raw.hook_event_name) ?? "";
+  const isPost =
+    rawEvent === "postToolUse" ||
+    rawEvent === "onPostToolUse" ||
+    options.event === "afterShell" ||
+    options.event === "afterMcp" ||
+    options.event === "afterFileEdit" ||
+    options.event === "postToolUse";
+
+  let event: CanonicalHookEvent;
+  if (rawEvent === "sessionStart") {
+    event = "sessionStart";
+  } else if (rawEvent === "userPromptSubmitted" || rawEvent === "onUserPromptTransformed") {
+    event = "beforePrompt";
+  } else if (rawEvent === "sessionEnd" || rawEvent === "onSessionEnd") {
+    event = "stop";
+  } else if (toolName && COPILOT_SHELL_TOOLS.has(toolName.toLowerCase())) {
+    event = isPost ? "afterShell" : "beforeShell";
+  } else if (isPost && toolName && COPILOT_EDIT_TOOLS.has(toolName.toLowerCase())) {
+    event = "afterFileEdit";
+  } else if (toolName && !COPILOT_BUILTIN_TOOLS.has(toolName.toLowerCase())) {
+    event = isPost ? "afterMcp" : "beforeMcp";
+  } else {
+    event = options.event ?? (isPost ? "postToolUse" : "preToolUse");
+  }
+
+  let mcpServer: string | undefined;
+  let mcpTool: string | undefined;
+  if ((event === "beforeMcp" || event === "afterMcp") && toolName) {
+    const identity = inferMcpIdentity(toolName, asString(raw.mcpServer), options.mcpServerHints);
+    mcpServer = identity.mcpServer;
+    mcpTool = identity.mcpTool;
+  }
+
+  const command = asString(toolArgs.command) ?? asString(raw.command);
+  const filePath =
+    asString(toolArgs.path) ??
+    asString(toolArgs.file_path) ??
+    asString(toolArgs.filePath) ??
+    asString(raw.filePath);
+
+  return {
+    harness: "copilot",
+    event,
+    conversationId: asString(raw.sessionId) ?? asString(raw.conversation_id),
+    cwd: asString(raw.cwd),
+    prompt: asString(raw.prompt),
+    command,
+    mcpServer,
+    mcpTool,
+    toolName: mcpTool ?? toolName,
+    toolInput: Object.keys(toolArgs).length > 0 ? toolArgs : undefined,
+    filePath,
+    output: asString(raw.output) ?? asString(raw.toolResult),
+    raw,
+  };
+}
+
+function normalizeOpencode(
+  raw: Record<string, unknown>,
+  options: NormalizeOptions,
+): CanonicalHookInput {
+  const toolName = asString(raw.tool) ?? asString(raw.toolName);
+  const args = asRecord(raw.args ?? raw.toolInput);
+  const rawEvent = asString(raw.event) ?? "";
+  const isPost =
+    rawEvent === "tool.execute.after" ||
+    options.event === "afterShell" ||
+    options.event === "afterMcp" ||
+    options.event === "afterFileEdit" ||
+    options.event === "postToolUse";
+
+  let event: CanonicalHookEvent;
+  if (rawEvent === "session.created") {
+    event = "sessionStart";
+  } else if (rawEvent === "session.idle") {
+    event = "stop";
+  } else if (toolName && COPILOT_SHELL_TOOLS.has(toolName.toLowerCase())) {
+    event = isPost ? "afterShell" : "beforeShell";
+  } else if (isPost && toolName && COPILOT_EDIT_TOOLS.has(toolName.toLowerCase())) {
+    event = "afterFileEdit";
+  } else if (toolName && !COPILOT_BUILTIN_TOOLS.has(toolName.toLowerCase())) {
+    event = isPost ? "afterMcp" : "beforeMcp";
+  } else {
+    event = options.event ?? (isPost ? "postToolUse" : "preToolUse");
+  }
+
+  let mcpServer: string | undefined;
+  let mcpTool: string | undefined;
+  if ((event === "beforeMcp" || event === "afterMcp") && toolName) {
+    const identity = inferMcpIdentity(toolName, asString(raw.mcpServer), options.mcpServerHints);
+    mcpServer = identity.mcpServer;
+    mcpTool = identity.mcpTool;
+  }
+
+  const command = asString(args.command) ?? asString(raw.command);
+  const filePath =
+    asString(args.filePath) ??
+    asString(args.path) ??
+    asString(args.file_path) ??
+    asString(raw.filePath);
+
+  return {
+    harness: "opencode",
+    event,
+    conversationId: asString(raw.sessionId),
+    cwd: asString(raw.cwd),
+    prompt: asString(raw.prompt),
+    command,
+    mcpServer,
+    mcpTool,
+    toolName: mcpTool ?? toolName,
+    toolInput: Object.keys(args).length > 0 ? args : undefined,
+    filePath,
+    output: asString(raw.output),
+    raw,
+  };
+}
+
 /** Normalize a raw harness stdin hook payload into the canonical hook input model. */
 export function normalizeHookInput(
   raw: Record<string, unknown>,
@@ -492,9 +629,10 @@ export function normalizeHookInput(
       return { ...normalizeClaude(raw, options), harness: "gemini-cli" };
     case "codex":
       return { ...normalizeClaude(raw, options), harness: "codex" };
-    case "opencode":
     case "copilot":
-      return { ...normalizeCursor(raw, options.event), harness };
+      return normalizeCopilot(raw, options);
+    case "opencode":
+      return normalizeOpencode(raw, options);
     default: {
       const exhaustive: never = harness;
       throw new Error(`Unsupported harness: ${String(exhaustive)}`);
