@@ -18,9 +18,14 @@ const log = createLogger("litemcp:oauth");
 
 const EXPIRY_SKEW_MS = 60_000;
 const DEFAULT_OAUTH_TIMEOUT_MS = 120_000;
+const DEFAULT_DEVICE_POLL_INTERVAL_S = 5;
+
+export const DEFAULT_CIMD_CLIENT_ID =
+  "https://raw.githubusercontent.com/mujakayadan/litemcp/main/oauth/client.json";
 
 export interface CachedOAuthEntry {
   resource: string;
+  resourceUri?: string | undefined;
   accessToken: string;
   tokenType?: string | undefined;
   refreshToken?: string | undefined;
@@ -44,17 +49,23 @@ export interface WwwAuthenticateChallenge {
 
 export interface OAuthServerMetadata {
   issuer?: string | undefined;
+  resource?: string | undefined;
   authorizationEndpoint: string;
   tokenEndpoint: string;
   registrationEndpoint?: string | undefined;
+  deviceAuthorizationEndpoint?: string | undefined;
+  clientIdMetadataDocumentSupported?: boolean | undefined;
   scope?: string | undefined;
 }
 
 export interface OAuthClientOptions {
   cachePath?: string | undefined;
   clientId?: string | undefined;
+  cimdClientId?: string | undefined;
+  resource?: string | undefined;
   scope?: string | undefined;
   timeoutMs?: number | undefined;
+  deviceCode?: boolean | undefined;
   fetchImpl?: typeof fetch | undefined;
   openBrowser?: ((url: string) => void | Promise<void>) | undefined;
 }
@@ -210,6 +221,50 @@ async function fetchJsonSafe(
     : undefined;
 }
 
+function canonicalResourceUri(resourceUrl: string): string {
+  const parsed = new URL(resourceUrl);
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
+}
+
+function buildProtectedResourceCandidates(
+  resourceUrl: string,
+  challengeResourceMetadata: string | undefined,
+): string[] {
+  if (challengeResourceMetadata) {
+    return [assertHttpUrl(challengeResourceMetadata, "resource_metadata")];
+  }
+  const parsed = new URL(resourceUrl);
+  const origin = parsed.origin;
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  if (pathname && pathname !== "/") {
+    return [
+      `${origin}/.well-known/oauth-protected-resource${pathname}`,
+      `${origin}/.well-known/oauth-protected-resource`,
+    ];
+  }
+  return [`${origin}/.well-known/oauth-protected-resource`];
+}
+
+function extractScopes(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+}
+
+function resolveRequestedScope(
+  challengeScope: string | undefined,
+  protectedScopes: string[],
+  asScopes: string[],
+): string | undefined {
+  if (challengeScope) return challengeScope;
+  const base = protectedScopes.length > 0 ? [...protectedScopes] : [...asScopes];
+  if (asScopes.includes("offline_access") && !base.includes("offline_access")) {
+    base.push("offline_access");
+  }
+  return base.length > 0 ? base.join(" ") : undefined;
+}
+
 /** Discover OAuth 2.1 authorization and token endpoints via RFC 9728 and RFC 8414 metadata. */
 export async function discoverOAuthMetadata(
   resourceUrl: string,
@@ -218,25 +273,27 @@ export async function discoverOAuthMetadata(
 ): Promise<OAuthServerMetadata> {
   const origin = normalizeResourceKey(resourceUrl);
   const challenge = parseWwwAuthenticate(wwwAuthHeader);
-  const protectedUrl = challenge.resourceMetadata
-    ? assertHttpUrl(challenge.resourceMetadata, "resource_metadata")
-    : `${origin}/.well-known/oauth-protected-resource`;
+  const protectedCandidates = buildProtectedResourceCandidates(
+    resourceUrl,
+    challenge.resourceMetadata,
+  );
 
   let authServerBase = origin;
-  let discoveredScope = challenge.scope;
+  let resourceUri = canonicalResourceUri(resourceUrl);
+  let protectedScopes: string[] = [];
 
-  const protectedDoc = await fetchJsonSafe(protectedUrl, fetchImpl);
-  if (protectedDoc) {
+  for (const protectedUrl of protectedCandidates) {
+    const protectedDoc = await fetchJsonSafe(protectedUrl, fetchImpl);
+    if (!protectedDoc) continue;
+    if (typeof protectedDoc.resource === "string") {
+      resourceUri = assertHttpUrl(protectedDoc.resource, "resource");
+    }
     const authServers = protectedDoc.authorization_servers;
     if (Array.isArray(authServers) && typeof authServers[0] === "string") {
       authServerBase = assertHttpUrl(authServers[0], "authorization_server").replace(/\/+$/, "");
     }
-    if (!discoveredScope && Array.isArray(protectedDoc.scopes_supported)) {
-      const scopes = protectedDoc.scopes_supported.filter(
-        (s): s is string => typeof s === "string",
-      );
-      if (scopes.length > 0) discoveredScope = scopes.join(" ");
-    }
+    protectedScopes = extractScopes(protectedDoc.scopes_supported);
+    break;
   }
 
   const candidates = [
@@ -255,15 +312,22 @@ export async function discoverOAuthMetadata(
         ? assertHttpUrl(doc.token_endpoint, "token_endpoint")
         : undefined;
     if (authorizationEndpoint && tokenEndpoint) {
+      const asScopes = extractScopes(doc.scopes_supported);
       return {
         issuer: typeof doc.issuer === "string" ? doc.issuer : undefined,
+        resource: resourceUri,
         authorizationEndpoint,
         tokenEndpoint,
         registrationEndpoint:
           typeof doc.registration_endpoint === "string"
             ? assertHttpUrl(doc.registration_endpoint, "registration_endpoint")
             : undefined,
-        scope: discoveredScope,
+        deviceAuthorizationEndpoint:
+          typeof doc.device_authorization_endpoint === "string"
+            ? assertHttpUrl(doc.device_authorization_endpoint, "device_authorization_endpoint")
+            : undefined,
+        clientIdMetadataDocumentSupported: doc.client_id_metadata_document_supported === true,
+        scope: resolveRequestedScope(challenge.scope, protectedScopes, asScopes),
       };
     }
   }
@@ -285,6 +349,7 @@ function parseTokenEntry(
   tokenEndpoint: string,
   clientId?: string,
   fallbackRefreshToken?: string,
+  resourceUri?: string,
 ): CachedOAuthEntry {
   if (!payload.access_token || typeof payload.access_token !== "string") {
     throw new Error("OAuth token endpoint response did not include access_token");
@@ -295,6 +360,7 @@ function parseTokenEntry(
       : undefined;
   return {
     resource: normalizeResourceKey(resourceUrl),
+    resourceUri,
     accessToken: payload.access_token,
     tokenType: payload.token_type ?? "Bearer",
     refreshToken: payload.refresh_token ?? fallbackRefreshToken,
@@ -312,11 +378,13 @@ export async function refreshOAuthToken(
 ): Promise<CachedOAuthEntry | undefined> {
   if (!entry.refreshToken || !entry.tokenEndpoint) return undefined;
   const fetchImpl = options.fetchImpl ?? fetch;
+  const resourceUri = options.resource ?? entry.resourceUri;
   const form = new URLSearchParams({
     grant_type: "refresh_token",
     refresh_token: entry.refreshToken,
   });
   if (entry.clientId) form.set("client_id", entry.clientId);
+  if (resourceUri) form.set("resource", resourceUri);
 
   const res = await fetchImpl(entry.tokenEndpoint, {
     method: "POST",
@@ -333,6 +401,7 @@ export async function refreshOAuthToken(
     entry.tokenEndpoint,
     entry.clientId,
     entry.refreshToken,
+    resourceUri,
   );
   saveCachedToken(updated, options.cachePath);
   return updated;
@@ -383,6 +452,25 @@ function statesMatch(expected: string, actual: string): boolean {
   const expectedBuf = Buffer.from(expected, "utf8");
   const actualBuf = Buffer.from(actual, "utf8");
   return expectedBuf.length === actualBuf.length && timingSafeEqual(expectedBuf, actualBuf);
+}
+
+async function resolveOAuthClientId(
+  metadata: OAuthServerMetadata,
+  options: OAuthClientOptions,
+  redirectUri: string | undefined,
+  fetchImpl: typeof fetch,
+): Promise<string> {
+  const explicit = options.clientId ?? process.env.LITEMCP_OAUTH_CLIENT_ID?.trim();
+  if (explicit) return explicit;
+  if (metadata.registrationEndpoint && redirectUri) {
+    return registerDynamicClient(metadata.registrationEndpoint, redirectUri, fetchImpl);
+  }
+  if (metadata.clientIdMetadataDocumentSupported) {
+    return options.cimdClientId ?? DEFAULT_CIMD_CLIENT_ID;
+  }
+  throw new Error(
+    "No OAuth client ID provided and authorization server lacks dynamic client registration or CIMD (--oauth-client-id required).",
+  );
 }
 
 /** Execute browser-based OAuth 2.1 Authorization Code + PKCE (`S256`) and cache the token. */
@@ -447,16 +535,8 @@ export async function authenticateWithBrowserPkce(
       throw new Error("Failed to bind loopback OAuth callback server");
     }
     const redirectUri = `http://127.0.0.1:${addr.port}/callback`;
-    const clientId =
-      options.clientId ??
-      (metadata.registrationEndpoint
-        ? await registerDynamicClient(metadata.registrationEndpoint, redirectUri, fetchImpl)
-        : undefined);
-    if (!clientId) {
-      throw new Error(
-        "No OAuth client ID provided and authorization server lacks dynamic client registration (--oauth-client-id required).",
-      );
-    }
+    const clientId = await resolveOAuthClientId(metadata, options, redirectUri, fetchImpl);
+    const resourceParam = options.resource ?? metadata.resource;
 
     const authUrl = new URL(metadata.authorizationEndpoint);
     authUrl.searchParams.set("response_type", "code");
@@ -465,6 +545,7 @@ export async function authenticateWithBrowserPkce(
     authUrl.searchParams.set("code_challenge", pkce.challenge);
     authUrl.searchParams.set("code_challenge_method", pkce.method);
     authUrl.searchParams.set("state", state);
+    if (resourceParam) authUrl.searchParams.set("resource", resourceParam);
     const scope = options.scope ?? metadata.scope;
     if (scope) authUrl.searchParams.set("scope", scope);
 
@@ -484,6 +565,7 @@ export async function authenticateWithBrowserPkce(
       client_id: clientId,
       code_verifier: pkce.verifier,
     });
+    if (resourceParam) tokenForm.set("resource", resourceParam);
     const tokenRes = await fetchImpl(metadata.tokenEndpoint, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
@@ -493,7 +575,14 @@ export async function authenticateWithBrowserPkce(
       throw new Error(`OAuth token exchange failed with HTTP ${tokenRes.status}`);
     }
     const tokenPayload = (await tokenRes.json()) as TokenEndpointResponse;
-    const entry = parseTokenEntry(resourceUrl, tokenPayload, metadata.tokenEndpoint, clientId);
+    const entry = parseTokenEntry(
+      resourceUrl,
+      tokenPayload,
+      metadata.tokenEndpoint,
+      clientId,
+      undefined,
+      resourceParam,
+    );
     saveCachedToken(entry, options.cachePath);
     return entry;
   } finally {
@@ -502,7 +591,113 @@ export async function authenticateWithBrowserPkce(
   }
 }
 
-/** Obtain a valid OAuth token from cache, refresh token grant, or interactive browser PKCE. */
+interface DeviceAuthorizationResponse {
+  device_code?: string;
+  user_code?: string;
+  verification_uri?: string;
+  verification_uri_complete?: string;
+  expires_in?: number;
+  interval?: number;
+}
+
+interface DeviceTokenErrorResponse {
+  error?: string;
+  error_description?: string;
+}
+
+/** Execute RFC 8628 OAuth 2.0 Device Authorization Grant for headless or SSH terminals. */
+export async function authenticateWithDeviceCode(
+  resourceUrl: string,
+  wwwAuthHeader: string | null | undefined,
+  options: OAuthClientOptions = {},
+): Promise<CachedOAuthEntry> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_OAUTH_TIMEOUT_MS;
+  const metadata = await discoverOAuthMetadata(resourceUrl, wwwAuthHeader, fetchImpl);
+  if (!metadata.deviceAuthorizationEndpoint) {
+    throw new Error("Authorization server does not expose a device_authorization_endpoint");
+  }
+  const clientId = await resolveOAuthClientId(metadata, options, undefined, fetchImpl);
+  const resourceParam = options.resource ?? metadata.resource;
+  const scope = options.scope ?? metadata.scope;
+
+  const deviceForm = new URLSearchParams({ client_id: clientId });
+  if (scope) deviceForm.set("scope", scope);
+  if (resourceParam) deviceForm.set("resource", resourceParam);
+
+  const authRes = await fetchImpl(metadata.deviceAuthorizationEndpoint, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+    body: deviceForm.toString(),
+  });
+  if (!authRes.ok) {
+    throw new Error(`OAuth device authorization failed with HTTP ${authRes.status}`);
+  }
+  const deviceData = (await authRes.json()) as DeviceAuthorizationResponse;
+  if (!deviceData.device_code || !deviceData.verification_uri) {
+    throw new Error("OAuth device authorization response missed device_code or verification_uri");
+  }
+
+  const promptTarget = deviceData.verification_uri_complete ?? deviceData.verification_uri;
+  const codeNote = deviceData.user_code ? ` (code: ${deviceData.user_code})` : "";
+  log.info(`Authorize device at ${promptTarget}${codeNote}`);
+
+  const deadlineMs =
+    Date.now() +
+    Math.min(
+      timeoutMs,
+      typeof deviceData.expires_in === "number" && deviceData.expires_in > 0
+        ? deviceData.expires_in * 1000
+        : timeoutMs,
+    );
+  let intervalMs =
+    (typeof deviceData.interval === "number" && deviceData.interval > 0
+      ? deviceData.interval
+      : DEFAULT_DEVICE_POLL_INTERVAL_S) * 1000;
+
+  while (Date.now() < deadlineMs) {
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(intervalMs, deadlineMs - Date.now())),
+    );
+    const pollForm = new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: deviceData.device_code,
+      client_id: clientId,
+    });
+    if (resourceParam) pollForm.set("resource", resourceParam);
+
+    const tokenRes = await fetchImpl(metadata.tokenEndpoint, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: pollForm.toString(),
+    });
+    const rawBody = (await tokenRes.json()) as TokenEndpointResponse & DeviceTokenErrorResponse;
+    if (tokenRes.ok && rawBody.access_token) {
+      const entry = parseTokenEntry(
+        resourceUrl,
+        rawBody,
+        metadata.tokenEndpoint,
+        clientId,
+        undefined,
+        resourceParam,
+      );
+      saveCachedToken(entry, options.cachePath);
+      return entry;
+    }
+    if (rawBody.error === "authorization_pending") continue;
+    if (rawBody.error === "slow_down") {
+      intervalMs += 5000;
+      continue;
+    }
+    throw new Error(
+      `OAuth device token polling failed: ${rawBody.error ?? `HTTP ${tokenRes.status}`}`,
+    );
+  }
+
+  throw new Error(`OAuth device authentication timed out after ${timeoutMs}ms`);
+}
+
+/** Obtain a valid OAuth token from cache, refresh token grant, or interactive PKCE/device flow. */
 export async function resolveOAuthToken(
   resourceUrl: string,
   wwwAuthHeader: string | null | undefined,
@@ -521,6 +716,9 @@ export async function resolveOAuthToken(
       const refreshed = await refreshOAuthToken(cached, options);
       if (refreshed) return refreshed;
       clearCachedToken(resourceUrl, options.cachePath);
+    }
+    if (options.deviceCode) {
+      return authenticateWithDeviceCode(resourceUrl, wwwAuthHeader, options);
     }
     return authenticateWithBrowserPkce(resourceUrl, wwwAuthHeader, options);
   })();

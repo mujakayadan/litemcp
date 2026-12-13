@@ -266,8 +266,10 @@ export {
 } from "./runtime/normalize.ts";
 export {
   authenticateWithBrowserPkce,
+  authenticateWithDeviceCode,
   type CachedOAuthEntry,
   clearCachedToken,
+  DEFAULT_CIMD_CLIENT_ID,
   defaultOAuthCachePath,
   discoverOAuthMetadata,
   generatePkcePair,

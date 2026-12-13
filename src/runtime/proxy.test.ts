@@ -347,6 +347,226 @@ describe("mcp-proxy and OAuth 2.1 runtime", () => {
     expect(JSON.parse(refreshedReply[0] ?? "").result.token).toBe("oauth-access-v2");
   });
 
+  it("supports path-suffixed RFC 9728 metadata, CIMD, offline_access scope, and RFC 8707 resource", async () => {
+    const dir = makeTempDir("litemcp-oauth-cimd-");
+    const cachePath = join(dir, "oauth-cache.json");
+    const seenAuthorize: URL[] = [];
+    const seenTokenParams: URLSearchParams[] = [];
+
+    const server = createServer(async (req, res) => {
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (reqUrl.pathname === "/.well-known/oauth-protected-resource/mcp-claude/mcp") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            resource: `${baseUrl}/mcp-claude/mcp`,
+            authorization_servers: [baseUrl],
+            scopes_supported: ["profile", "email"],
+          }),
+        );
+        return;
+      }
+      if (reqUrl.pathname === "/.well-known/oauth-authorization-server") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            issuer: baseUrl,
+            authorization_endpoint: `${baseUrl}/oauth/authorize`,
+            token_endpoint: `${baseUrl}/oauth/token`,
+            scopes_supported: ["openid", "profile", "email", "offline_access"],
+            client_id_metadata_document_supported: true,
+          }),
+        );
+        return;
+      }
+      if (reqUrl.pathname === "/oauth/token" && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        const form = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+        seenTokenParams.push(form);
+        res.writeHead(200, { "content-type": "application/json" });
+        const grant = form.get("grant_type");
+        res.end(
+          JSON.stringify({
+            access_token: grant === "refresh_token" ? "cimd-access-v2" : "cimd-access-v1",
+            refresh_token: "cimd-refresh-1",
+            token_type: "Bearer",
+            expires_in: 3600,
+          }),
+        );
+        return;
+      }
+      if (reqUrl.pathname === "/mcp-claude/mcp" && req.method === "POST") {
+        const auth = req.headers.authorization;
+        if (auth !== "Bearer cimd-access-v1" && auth !== "Bearer cimd-access-v2") {
+          res.writeHead(401, {
+            "www-authenticate": `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource/mcp-claude/mcp"`,
+          });
+          res.end("unauthorized");
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { token: auth.slice(7) } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+    try {
+      const reply = await forwardJsonRpcLine(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        {
+          url: `${baseUrl}/mcp-claude/mcp`,
+          oauth: true,
+          oauthOptions: {
+            cachePath,
+            cimdClientId: "https://example.com/litemcp/client.json",
+            timeoutMs: 5000,
+            openBrowser: async (rawUrl) => {
+              const parsed = new URL(rawUrl);
+              seenAuthorize.push(parsed);
+              const redirect = new URL(parsed.searchParams.get("redirect_uri") ?? "");
+              redirect.searchParams.set("code", "cimd-code-1");
+              redirect.searchParams.set("state", parsed.searchParams.get("state") ?? "");
+              await fetch(redirect.toString());
+            },
+          },
+        },
+      );
+      expect(JSON.parse(reply[0] ?? "").result.token).toBe("cimd-access-v1");
+      expect(seenAuthorize[0]?.searchParams.get("client_id")).toBe(
+        "https://example.com/litemcp/client.json",
+      );
+      expect(seenAuthorize[0]?.searchParams.get("resource")).toBe(`${baseUrl}/mcp-claude/mcp`);
+      expect(seenAuthorize[0]?.searchParams.get("scope")).toBe("profile email offline_access");
+      expect(seenTokenParams[0]?.get("resource")).toBe(`${baseUrl}/mcp-claude/mcp`);
+
+      const cached = getCachedToken(`${baseUrl}/mcp-claude/mcp`, cachePath);
+      expect(cached?.resourceUri).toBe(`${baseUrl}/mcp-claude/mcp`);
+      const secondReply = await forwardJsonRpcLine(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        {
+          url: `${baseUrl}/mcp-claude/mcp`,
+          oauth: true,
+          oauthOptions: {
+            cachePath,
+            openBrowser: async () => {
+              throw new Error("should not reopen browser");
+            },
+          },
+        },
+      );
+      expect(JSON.parse(secondReply[0] ?? "").result.token).toBe("cimd-access-v1");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("supports RFC 8628 device code flow with polling and CIMD fallback", async () => {
+    const dir = makeTempDir("litemcp-oauth-device-");
+    const cachePath = join(dir, "oauth-cache.json");
+    let pollCount = 0;
+
+    const server = createServer(async (req, res) => {
+      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (reqUrl.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            resource: `${baseUrl}/mcp`,
+            authorization_servers: [baseUrl],
+          }),
+        );
+        return;
+      }
+      if (reqUrl.pathname === "/.well-known/oauth-authorization-server") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            issuer: baseUrl,
+            authorization_endpoint: `${baseUrl}/oauth/authorize`,
+            token_endpoint: `${baseUrl}/oauth/token`,
+            device_authorization_endpoint: `${baseUrl}/oauth/device_authorization`,
+            client_id_metadata_document_supported: true,
+          }),
+        );
+        return;
+      }
+      if (reqUrl.pathname === "/oauth/device_authorization" && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            device_code: "dev-code-1",
+            user_code: "ABCD-1234",
+            verification_uri: `${baseUrl}/device`,
+            expires_in: 60,
+            interval: 0.01,
+          }),
+        );
+        return;
+      }
+      if (reqUrl.pathname === "/oauth/token" && req.method === "POST") {
+        pollCount += 1;
+        if (pollCount === 1) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "authorization_pending" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            access_token: "device-access-v1",
+            token_type: "Bearer",
+            expires_in: 3600,
+          }),
+        );
+        return;
+      }
+      if (reqUrl.pathname === "/mcp" && req.method === "POST") {
+        if (req.headers.authorization !== "Bearer device-access-v1") {
+          res.writeHead(401, {
+            "www-authenticate": `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource/mcp"`,
+          });
+          res.end("unauthorized");
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { mode: "device" } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+    try {
+      const reply = await forwardJsonRpcLine(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        {
+          url: `${baseUrl}/mcp`,
+          oauth: true,
+          oauthOptions: {
+            cachePath,
+            deviceCode: true,
+            cimdClientId: "https://example.com/litemcp/client.json",
+            timeoutMs: 5000,
+          },
+        },
+      );
+      expect(pollCount).toBe(2);
+      expect(JSON.parse(reply[0] ?? "").result.mode).toBe("device");
+      expect(getCachedToken(`${baseUrl}/mcp`, cachePath)?.accessToken).toBe("device-access-v1");
+    } finally {
+      server.close();
+    }
+  });
+
   it("tolerates corrupt OAuth cache JSON and computes default cache path", () => {
     const dir = makeTempDir("litemcp-corrupt-cache-");
     const cachePath = join(dir, "oauth-cache.json");
