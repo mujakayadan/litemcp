@@ -92,7 +92,7 @@ Usage:
   litemcp compile <source-dir> --to <harness> --out <out-dir> [--runtime reference|copy] [--bridge-self | --bridge-cmd <cmd>] [--multiplex] [--stdio-env-proxy] [--token-file <path>] [--autostart <cmd> | --autostart-b64 <b64> | --autostart-hub] [--registry] [--json]
   litemcp hook --from <harness> --to <harness> [--event <canonical-event>] [--plugin-root <dir>] [--mcp-servers a,b] [--match-command <regex> | --match-command-b64 <b64>] [--fail-closed] (-- <command...> | --cmd-b64 <b64>)
   litemcp dispatch --manifest <path> [--event <canonical-event>] [--concurrency <n>]
-  litemcp mcp-proxy --url <http-url> [--token-env <ENV>] [--token-file <path>]... [--header <Name=Val>]... [--header-env <Name=ENV>]... [--autostart <cmd> | --autostart-b64 <b64>] [--health-url <url>] [--startup-timeout-ms <ms>] [--oauth] [--oauth-client-id <id>] [--oauth-scope <scope>] [--oauth-timeout-ms <ms>]
+  litemcp mcp-proxy --url <http-url> [--token-env <ENV>] [--token-file <path>]... [--header <Name=Val>]... [--header-env <Name=ENV>]... [--autostart <cmd> | --autostart-b64 <b64>] [--health-url <url>] [--startup-timeout-ms <ms>] [--oauth] [--oauth-client-id <id>] [--oauth-scope <scope>] [--oauth-timeout-ms <ms>] [--oauth-device]
   litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>]
   litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>]... [--json]
   litemcp hooks init [repo-dir] [--config <path>] [--harnesses a,b] [--force] [--json]
@@ -415,6 +415,7 @@ async function runMcpProxyCommand(args: ParsedArgs): Promise<void> {
       clientId: stringFlag(args.flags, "oauth-client-id"),
       scope: stringFlag(args.flags, "oauth-scope"),
       timeoutMs: oauthTimeoutRaw ? Number(oauthTimeoutRaw) : undefined,
+      deviceCode: args.flags.get("oauth-device") === true,
     },
   });
 }
