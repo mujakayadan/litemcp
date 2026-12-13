@@ -320,10 +320,20 @@ function formatCodex(event: CanonicalHookEvent, result: CanonicalHookResult): Fo
       } else if (result.decision === "allow") {
         hookSpecificOutput.permissionDecision = "allow";
       }
-      if (result.additionalContext) hookSpecificOutput.additionalContext = result.additionalContext;
-      return Object.keys(hookSpecificOutput).length > 1
-        ? { stdoutJson: { hookSpecificOutput }, exitCode: 0 }
-        : { stdoutJson: {}, exitCode: 0 };
+      // Codex PreToolUse only supports "allow" | "deny"; preserve "ask" intent via supported context/systemMessage.
+      const askContext =
+        result.decision === "ask"
+          ? (result.additionalContext ?? (reason ? `Confirmation required: ${reason}` : undefined))
+          : result.additionalContext;
+      if (askContext) hookSpecificOutput.additionalContext = askContext;
+
+      const stdoutJson: Record<string, unknown> = {};
+      if (Object.keys(hookSpecificOutput).length > 1)
+        stdoutJson.hookSpecificOutput = hookSpecificOutput;
+      if (result.decision === "ask" && (result.userMessage ?? reason)) {
+        stdoutJson.systemMessage = result.userMessage ?? reason;
+      }
+      return { stdoutJson, exitCode: 0 };
     }
     case "beforePrompt":
       if (result.decision === "deny" || result.continue === false) {
@@ -350,7 +360,20 @@ function formatCodex(event: CanonicalHookEvent, result: CanonicalHookResult): Fo
           }
         : { stdoutJson: {}, exitCode: 0 };
     case "stop": {
-      const systemMessage = result.followupMessage ?? context ?? reason;
+      if (result.followupMessage) {
+        return {
+          stdoutJson: {
+            decision: "block",
+            reason: result.followupMessage,
+            ...(result.continue === false
+              ? { continue: false, stopReason: result.followupMessage }
+              : {}),
+            systemMessage: result.followupMessage,
+          },
+          exitCode: 0,
+        };
+      }
+      const systemMessage = context ?? reason;
       return systemMessage
         ? {
             stdoutJson: {
