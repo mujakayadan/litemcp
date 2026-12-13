@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 310" width="960" height="310" role="img" aria-label="Measured litemcp benchmarks: latency and MoE router tool-schema reduction">
+  <defs>
+    <linearGradient id="benchBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0D1117"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="barCyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#30A2FF"/>
+      <stop offset="100%" stop-color="#58A6FF"/>
+    </linearGradient>
+    <linearGradient id="barGreen" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2EA043"/>
+      <stop offset="100%" stop-color="#3FB950"/>
+    </linearGradient>
+    <linearGradient id="barPink" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#DA3678"/>
+      <stop offset="100%" stop-color="#FE428E"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="960" height="310" rx="16" fill="url(#benchBg)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="308.5" rx="15.25" fill="none" stroke="#30363D" stroke-width="1.5"/>
+
+  <!-- Left panel: Latency bars -->
+  <text x="32" y="36" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#F0F6FC">Measured Execution Latency (Node.js 24+, 0 Runtime Deps)</text>
+  <text x="32" y="54" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#8B949E">Median wall-clock time on the full 26-plugin Tickit suite (lower is better)</text>
+
+  <!-- Row 1 -->
+  <text x="32" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#C9D1D9">Built-in guard (in-process)</text>
+  <rect x="230" y="79" width="270" height="18" rx="5" fill="#161B22"/>
+  <rect x="230" y="79" width="8" height="18" rx="4" fill="url(#barGreen)"/>
+  <text x="510" y="92" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#3FB950">0.005 ms (5 µs)</text>
+
+  <!-- Row 2 -->
+  <text x="32" y="136" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#C9D1D9">CLI cold start (--help)</text>
+  <rect x="230" y="123" width="270" height="18" rx="5" fill="#161B22"/>
+  <rect x="230" y="123" width="52" height="18" rx="5" fill="url(#barCyan)"/>
+  <text x="510" y="136" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#58A6FF">59.5 ms</text>
+
+  <!-- Row 3 -->
+  <text x="32" y="180" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#C9D1D9">Inspect 26-plugin suite</text>
+  <rect x="230" y="167" width="270" height="18" rx="5" fill="#161B22"/>
+  <rect x="230" y="167" width="64" height="18" rx="5" fill="url(#barCyan)"/>
+  <text x="510" y="180" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#58A6FF">72.8 ms</text>
+
+  <!-- Row 4 -->
+  <text x="32" y="224" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#C9D1D9">Compile 26 plugins → Codex</text>
+  <rect x="230" y="211" width="270" height="18" rx="5" fill="#161B22"/>
+  <rect x="230" y="211" width="256" height="18" rx="5" fill="url(#barPink)"/>
+  <text x="510" y="224" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#FE428E">307.6 ms</text>
+
+  <!-- Row 5 -->
+  <text x="32" y="268" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#C9D1D9">Compile 26 plugins → Cursor</text>
+  <rect x="230" y="255" width="270" height="18" rx="5" fill="#161B22"/>
+  <rect x="230" y="255" width="264" height="18" rx="5" fill="url(#barPink)"/>
+  <text x="510" y="268" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#FE428E">315.4 ms</text>
+
+  <!-- Divider -->
+  <line x1="636" y1="28" x2="636" y2="282" stroke="#21262D" stroke-width="1.5"/>
+
+  <!-- Right panel: MoE Router tool reduction -->
+  <text x="664" y="36" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#F0F6FC">MoE Router Context Savings</text>
+  <text x="664" y="54" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" fill="#8B949E">Tickit read hub (20 servers, 138 tools)</text>
+
+  <!-- Comparison card -->
+  <rect x="664" y="76" width="264" height="94" rx="12" fill="#161B22" stroke="#30363D"/>
+  <text x="682" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">Without router (all schemas loaded)</text>
+  <rect x="682" y="112" width="228" height="16" rx="4" fill="#30363D"/>
+  <text x="682" y="148" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#C9D1D9">138 tool schemas / turn</text>
+
+  <rect x="664" y="184" width="264" height="96" rx="12" fill="#161B22" stroke="#3FB950" stroke-opacity="0.75"/>
+  <text x="682" y="210" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#3FB950">With /mcp/_router (fixed 3-tool surface)</text>
+  <rect x="682" y="220" width="228" height="16" rx="4" fill="#0D1117"/>
+  <rect x="682" y="220" width="8" height="16" rx="4" fill="url(#barGreen)"/>
+  <text x="682" y="256" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="800" fill="#3FB950">3 tools · 97.8% reduction</text>
+</svg>

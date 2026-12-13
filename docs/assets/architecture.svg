@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" width="960" height="430" role="img" aria-label="litemcp architecture: Compile-time adapters and runtime bridge, HTTP MCP hub, MoE router, OAuth 2.1, and event bus">
+  <defs>
+    <linearGradient id="archBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0D1117"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#30A2FF"/>
+    </marker>
+    <marker id="arrowPink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FE428E"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3FB950"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="430" rx="16" fill="url(#archBg)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="428.5" rx="15.25" fill="none" stroke="#30363D" stroke-width="1.5"/>
+
+  <!-- Section 1: Compile-time plane -->
+  <text x="32" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="700" fill="#58A6FF" letter-spacing="1.2">1 · COMPILE-TIME PORTABILITY</text>
+
+  <!-- Source card -->
+  <rect x="32" y="48" width="228" height="126" rx="12" fill="#161B22" stroke="#30363D"/>
+  <text x="50" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#F0F6FC">Canonical Source</text>
+  <text x="50" y="95" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#58A6FF">.litemcp/plugin.json</text>
+  <text x="50" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">· MCP servers &amp; env tokens</text>
+  <text x="50" y="135" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">· Lifecycle hooks &amp; guards</text>
+  <text x="50" y="154" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">· Rules, skills &amp; subagents</text>
+
+  <!-- Compiler card -->
+  <rect x="314" y="48" width="248" height="126" rx="12" fill="#161B22" stroke="#30A2FF" stroke-width="1.5"/>
+  <text x="332" y="74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700" fill="#58A6FF">litemcp compile</text>
+  <text x="332" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#C9D1D9">Translates schemas, globs, tool</text>
+  <text x="332" y="114" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#C9D1D9">grants, and hook commands.</text>
+  <rect x="332" y="132" width="100" height="24" rx="6" fill="#0D1117" stroke="#30363D"/>
+  <text x="382" y="148" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#3FB950">--multiplex</text>
+  <rect x="440" y="132" width="106" height="24" rx="6" fill="#0D1117" stroke="#30363D"/>
+  <text x="493" y="148" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#A371F7">--bridge-self</text>
+
+  <!-- Targets card -->
+  <rect x="616" y="48" width="312" height="126" rx="12" fill="#161B22" stroke="#30363D"/>
+  <text x="634" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#F0F6FC">7 Native Target Bundles</text>
+  <text x="634" y="97" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#C9D1D9">Cursor · Antigravity · Claude Code</text>
+  <text x="634" y="117" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#C9D1D9">Codex · Gemini CLI · OpenCode · Copilot</text>
+  <text x="634" y="142" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#8B949E">hooks · rules · skills · agents · MCP</text>
+  <text x="634" y="159" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#3FB950">All 7 harnesses guarded + subagent-ready</text>
+
+  <line x1="260" y1="111" x2="310" y2="111" stroke="#30A2FF" stroke-width="2" marker-end="url(#arrowCyan)"/>
+  <line x1="562" y1="111" x2="612" y2="111" stroke="#30A2FF" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- Divider -->
+  <line x1="32" y1="200" x2="928" y2="200" stroke="#21262D" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <!-- Section 2: Runtime plane -->
+  <text x="32" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="700" fill="#FE428E" letter-spacing="1.2">2 · LIVE RUNTIME PLANE (ZERO DEPENDENCIES, NODE &gt;= 24)</text>
+
+  <!-- Runtime Card 1: Hook Bridge & Multiplexer -->
+  <rect x="32" y="242" width="286" height="156" rx="12" fill="#161B22" stroke="#FE428E" stroke-opacity="0.7"/>
+  <text x="50" y="268" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#F0F6FC">Hook Bridge &amp; Multiplexer</text>
+  <text x="50" y="288" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#FE428E">litemcp hook · litemcp dispatch</text>
+  <text x="50" y="312" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">· Translates stdin/stdout across all</text>
+  <text x="50" y="330" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">  7 harnesses in one process</text>
+  <text x="50" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">· 5 zero-spawn built-in guards</text>
+  <text x="50" y="370" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#3FB950">  (5 µs avg, fail-closed)</text>
+
+  <!-- Runtime Card 2: Loopback MCP Hub + MoE Router -->
+  <rect x="338" y="242" width="286" height="156" rx="12" fill="#161B22" stroke="#30A2FF" stroke-opacity="0.7"/>
+  <text x="356" y="268" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#F0F6FC">Loopback HTTP Hub &amp; Router</text>
+  <text x="356" y="288" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#58A6FF">litemcp serve · /mcp/_router</text>
+  <text x="356" y="312" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">· Hosts shared MCP servers once on</text>
+  <text x="356" y="330" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">  127.0.0.1 with Bearer auth</text>
+  <text x="356" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">· 2-tier MoE Decision Router keeps</text>
+  <text x="356" y="370" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#58A6FF">  prompts KV-cache safe (3 tools)</text>
+
+  <!-- Runtime Card 3: Proxy, OAuth 2.1, Events -->
+  <rect x="644" y="242" width="284" height="156" rx="12" fill="#161B22" stroke="#3FB950" stroke-opacity="0.7"/>
+  <text x="662" y="268" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#F0F6FC">Proxy, OAuth 2.1 &amp; Events</text>
+  <text x="662" y="288" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#3FB950">mcp-proxy · /events · /webhooks</text>
+  <text x="662" y="312" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">· Stdio-to-HTTP bridge with single-</text>
+  <text x="662" y="330" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">  flight --autostart lockfile</text>
+  <text x="662" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">· Centralized PKCE / CIMD / Device</text>
+  <text x="662" y="370" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" fill="#8B949E">  OAuth + SSE / webhook event bus</text>
+</svg>
