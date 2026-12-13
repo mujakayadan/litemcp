@@ -20,6 +20,13 @@ import type { RegistryConfig } from "./registry/types.ts";
 import { buildExpertsFromSource, routeQuery } from "./router/moe.ts";
 import { resolveDecisionProvider } from "./router/providers.ts";
 import type { DecisionProviderId } from "./router/types.ts";
+import {
+  type ApprovalMode,
+  listPasskeys,
+  requestHumanApproval,
+  revokePasskey,
+  runStandaloneEnrollFlow,
+} from "./runtime/approval.ts";
 import { runHookDispatchCli } from "./runtime/dispatch.ts";
 import { runHookBridgeCli } from "./runtime/hook.ts";
 import { type HeaderEnvMapping, runMcpProxyStdio } from "./runtime/proxy.ts";
@@ -93,6 +100,10 @@ Usage:
   litemcp hook --from <harness> --to <harness> [--event <canonical-event>] [--plugin-root <dir>] [--mcp-servers a,b] [--match-command <regex> | --match-command-b64 <b64>] [--fail-closed] (-- <command...> | --cmd-b64 <b64>)
   litemcp dispatch --manifest <path> [--event <canonical-event>] [--concurrency <n>]
   litemcp mcp-proxy --url <http-url> [--token-env <ENV>] [--token-file <path>]... [--header <Name=Val>]... [--header-env <Name=ENV>]... [--autostart <cmd> | --autostart-b64 <b64>] [--health-url <url>] [--startup-timeout-ms <ms>] [--oauth] [--oauth-client-id <id>] [--oauth-scope <scope>] [--oauth-timeout-ms <ms>] [--oauth-device]
+  litemcp approve enroll [--label <name>] [--timeout-ms <ms>] [--json]
+  litemcp approve list [--json]
+  litemcp approve revoke <id> [--json]
+  litemcp approve request --tool <name> --summary <text> [--args-json <json>] [--scope <text>] [--price <text>] [--mode auto|passkey|native-os|typed] [--ttl-ms <ms>] [--json]
   litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>]
   litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>]... [--json]
   litemcp hooks init [repo-dir] [--config <path>] [--harnesses a,b] [--force] [--json]
@@ -418,6 +429,98 @@ async function runMcpProxyCommand(args: ParsedArgs): Promise<void> {
       deviceCode: args.flags.get("oauth-device") === true,
     },
   });
+}
+
+async function runApproveCommand(args: ParsedArgs): Promise<void> {
+  const sub = args.positional[0];
+  const asJson = args.flags.get("json") === true;
+  switch (sub) {
+    case "enroll": {
+      const label = stringFlag(args.flags, "label");
+      const timeoutRaw = stringFlag(args.flags, "timeout-ms");
+      const cred = await runStandaloneEnrollFlow({
+        label,
+        timeoutMs: timeoutRaw ? Number(timeoutRaw) : undefined,
+      });
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify(cred, null, 2)}\n`);
+      } else {
+        process.stdout.write(`Enrolled passkey ${cred.id} (${cred.label}, alg=${cred.alg})\n`);
+      }
+      return;
+    }
+    case "list": {
+      const creds = listPasskeys();
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify(creds, null, 2)}\n`);
+        return;
+      }
+      if (creds.length === 0) {
+        process.stdout.write(
+          "No passkeys enrolled. Run `litemcp approve enroll` to register one.\n",
+        );
+        return;
+      }
+      for (const c of creds) {
+        process.stdout.write(
+          `${c.id}  ${c.label}  alg=${c.alg}  signCount=${c.signCount}  ${c.createdAt}\n`,
+        );
+      }
+      return;
+    }
+    case "revoke": {
+      const id = args.positional[1];
+      if (!id) throw new Error("approve revoke requires <id>");
+      const removed = revokePasskey(id);
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify({ id, removed }, null, 2)}\n`);
+      } else {
+        process.stdout.write(removed ? `Revoked passkey ${id}\n` : `Passkey ${id} not found\n`);
+      }
+      if (!removed) process.exitCode = 1;
+      return;
+    }
+    case "request": {
+      const tool = stringFlag(args.flags, "tool");
+      const summary = stringFlag(args.flags, "summary");
+      if (!tool || !summary)
+        throw new Error("approve request requires --tool <name> and --summary <text>");
+      const argsRaw = stringFlag(args.flags, "args-json");
+      const parsedArgs = argsRaw ? (JSON.parse(argsRaw) as Record<string, unknown>) : undefined;
+      const modeRaw = stringFlag(args.flags, "mode");
+      const mode: ApprovalMode | undefined =
+        modeRaw === "auto" ||
+        modeRaw === "passkey" ||
+        modeRaw === "native-os" ||
+        modeRaw === "typed"
+          ? modeRaw
+          : undefined;
+      const ttlRaw = stringFlag(args.flags, "ttl-ms");
+      const receipt = await requestHumanApproval(
+        {
+          tool,
+          summary,
+          args: parsedArgs,
+          scope: stringFlag(args.flags, "scope"),
+          price: stringFlag(args.flags, "price"),
+        },
+        { mode, ttlMs: ttlRaw ? Number(ttlRaw) : undefined },
+      );
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
+      } else {
+        process.stdout.write(
+          `${receipt.status.toUpperCase()}  id=${receipt.id}  method=${receipt.method ?? "none"}  hash=${receipt.actionHash.slice(0, 16)}\n`,
+        );
+      }
+      if (receipt.status !== "approved") process.exitCode = 1;
+      return;
+    }
+    default:
+      throw new Error(
+        `Unknown approve subcommand "${sub ?? ""}". Expected: enroll, list, revoke, request.`,
+      );
+  }
 }
 
 async function runServeCommand(args: ParsedArgs): Promise<void> {
@@ -843,6 +946,9 @@ async function main(): Promise<void> {
       return;
     case "serve":
       await runServeCommand(args);
+      return;
+    case "approve":
+      await runApproveCommand(args);
       return;
     case "doctor":
       await runDoctorCommand(args);

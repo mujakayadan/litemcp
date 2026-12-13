@@ -27,6 +27,12 @@ import { resolveDecisionProvider } from "../router/providers.ts";
 import type { DecisionProvider, ExpertToolInfo, McpExpert, RouteRequest } from "../router/types.ts";
 import type { CanonicalMcpServer } from "../types.ts";
 import {
+  ApprovalBroker,
+  listPasskeys,
+  renderApproveHtml,
+  type WebAuthnAssertionPayload,
+} from "./approval.ts";
+import {
   EventBus,
   type HubEvent,
   isValidTopicFilter,
@@ -69,6 +75,7 @@ export interface ServeHubOptions {
   webhookSecrets?: WebhookSecrets | undefined;
   relayUrl?: string | undefined;
   relayToken?: string | undefined;
+  passkeyStorePath?: string | undefined;
   onShutdown?: (() => void) | undefined;
 }
 
@@ -762,6 +769,17 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
   });
 
   const expectedBearer = Buffer.from(`Bearer ${options.token}`, "utf8");
+  const approvalBroker = new ApprovalBroker({
+    storePath: options.passkeyStorePath,
+    rpId: "localhost",
+    onTransition: (receipt) => {
+      eventBus.publish({
+        topic: `approval.${receipt.status}`,
+        source: "litemcp:approval",
+        payload: { ...receipt },
+      });
+    },
+  });
   const isAuthorized = (req: IncomingMessage): boolean => {
     const authBuf = Buffer.from(req.headers.authorization ?? "", "utf8");
     return authBuf.length === expectedBearer.length && timingSafeEqual(authBuf, expectedBearer);
@@ -826,14 +844,74 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
   };
 
   const server = createServer(async (req, res) => {
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    const path = reqUrl.pathname;
     const origin = req.headers.origin ?? "";
-    if (!isLoopbackHost(req) || /^https?:/i.test(origin)) {
+    const localPort = req.socket.localPort;
+    const isSameLoopbackOrigin =
+      origin === `http://localhost:${localPort}` || origin === `http://127.0.0.1:${localPort}`;
+    const isApprovalUiRoute = /^\/approve\/[a-f0-9]+(?:\/verify)?$/i.test(path);
+
+    if (
+      !isLoopbackHost(req) ||
+      (/^https?:/i.test(origin) && !(isApprovalUiRoute && isSameLoopbackOrigin))
+    ) {
       refuse(req, res, 403, "forbidden");
       return;
     }
 
-    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-    const path = reqUrl.pathname;
+    const approvePageMatch = /^\/approve\/([a-f0-9]+)$/i.exec(path);
+    if (approvePageMatch && req.method === "GET") {
+      const rec = approvalBroker.get(approvePageMatch[1] ?? "");
+      if (!rec) {
+        sendJson(res, 404, { error: "approval not found" });
+        return;
+      }
+      const creds = listPasskeys(options.passkeyStorePath);
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(renderApproveHtml({ record: rec, credentials: creds, rpId: "localhost" }));
+      return;
+    }
+
+    const approveVerifyMatch = /^\/approve\/([a-f0-9]+)\/verify$/i.exec(path);
+    if (approveVerifyMatch && req.method === "POST") {
+      const id = approveVerifyMatch[1] ?? "";
+      let body: Record<string, unknown>;
+      try {
+        body = JSON.parse(await readHttpBody(req)) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON payload" });
+        return;
+      }
+      if (body.action === "deny") {
+        const receipt = approvalBroker.deny(
+          id,
+          typeof body.reason === "string" ? body.reason : "Denied by user.",
+        );
+        if (!receipt) {
+          sendJson(res, 404, { error: "approval not found" });
+          return;
+        }
+        sendJson(res, 200, { ok: true, receipt });
+        return;
+      }
+      const assertion: WebAuthnAssertionPayload = {
+        credentialId: String(body.credentialId ?? ""),
+        clientDataJSON: String(body.clientDataJSON ?? ""),
+        authenticatorData: String(body.authenticatorData ?? ""),
+        signature: String(body.signature ?? ""),
+      };
+      const verified = approvalBroker.verifyAssertion(id, assertion, [
+        `http://localhost:${localPort}`,
+        `http://127.0.0.1:${localPort}`,
+      ]);
+      if (!verified.ok) {
+        sendJson(res, 403, { error: verified.error });
+        return;
+      }
+      sendJson(res, 200, { ok: true, receipt: verified.receipt });
+      return;
+    }
     if (req.method === "GET" && path === "/health") {
       sendJson(res, 200, {
         pid: process.pid,
@@ -909,6 +987,58 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
       sendJson(res, 200, { ok: true });
       options.onShutdown?.();
       void closeAll();
+      return;
+    }
+
+    if (path === "/approvals") {
+      if (req.method !== "POST") {
+        refuse(req, res, 405, "method not allowed", { allow: "POST" });
+        return;
+      }
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(await readHttpBody(req)) as Record<string, unknown>;
+      } catch {
+        sendJson(res, 400, { error: "invalid JSON payload" });
+        return;
+      }
+      const tool = asString(parsed.tool);
+      const summary = asString(parsed.summary);
+      if (!tool || !summary) {
+        sendJson(res, 400, { error: "POST /approvals requires tool and summary" });
+        return;
+      }
+      const argsObj =
+        parsed.args && typeof parsed.args === "object" && !Array.isArray(parsed.args)
+          ? (parsed.args as Record<string, unknown>)
+          : undefined;
+      const ttlMs = typeof parsed.ttlMs === "number" ? parsed.ttlMs : undefined;
+      const rec = approvalBroker.create(
+        {
+          tool,
+          summary,
+          args: argsObj,
+          scope: asString(parsed.scope),
+          price: asString(parsed.price),
+        },
+        ttlMs,
+      );
+      sendJson(res, 201, {
+        ...rec.receipt,
+        approveUrl: `http://localhost:${localPort}/approve/${rec.id}`,
+      });
+      return;
+    }
+
+    const approvalGetMatch = /^\/approvals\/([a-f0-9]+)$/i.exec(path);
+    if (approvalGetMatch && req.method === "GET") {
+      const waitMs = parseOptionalInt(reqUrl.searchParams.get("waitMs")) ?? 0;
+      const receipt = await approvalBroker.waitFor(approvalGetMatch[1] ?? "", waitMs);
+      if (!receipt) {
+        sendJson(res, 404, { error: "approval not found" });
+        return;
+      }
+      sendJson(res, 200, receipt);
       return;
     }
 
