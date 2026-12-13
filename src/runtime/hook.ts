@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "../logger.ts";
 import type {
@@ -65,7 +66,9 @@ function splitShellCommand(tokens: string[]): {
   if (tokens.length === 1 && tokens[0]) {
     return { executable: tokens[0], args: [], shell: true };
   }
-  const [executable = "", ...args] = tokens;
+  const [rawExecutable = "", ...args] = tokens;
+  const executable =
+    rawExecutable === "node" || rawExecutable === "node.exe" ? process.execPath : rawExecutable;
   return { executable, args, shell: false };
 }
 
@@ -225,6 +228,9 @@ export async function evaluateBridgeTarget(
   const resolvedCommand = options.command.map((token) => substitutePluginRoot(token, pluginRoot));
 
   try {
+    if (childCwd && !existsSync(childCwd)) {
+      throw new Error(`Hook working directory does not exist: ${childCwd}`);
+    }
     const childResult = await runChildHook(
       resolvedCommand,
       JSON.stringify(childPayload),
