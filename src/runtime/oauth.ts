@@ -409,11 +409,17 @@ export async function refreshOAuthToken(
 
 function defaultOpenBrowser(url: string): void {
   if (process.platform === "win32") {
-    const child = spawn("cmd.exe", ["/c", "start", "", url], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
+    // Pass URL via env var to PowerShell Start-Process so cmd.exe never splits query params on '&'.
+    const child = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", "Start-Process $env:LITEMCP_OAUTH_URL"],
+      {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        env: { ...process.env, LITEMCP_OAUTH_URL: url },
+      },
+    );
     child.unref();
     return;
   }
