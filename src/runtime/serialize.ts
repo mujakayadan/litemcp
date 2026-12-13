@@ -73,8 +73,6 @@ export function parseHarnessOutput(
         overwrite: asRecord(raw.overwrite),
       };
     case "cursor":
-    case "opencode":
-    case "copilot":
       return {
         decision: asDecision(raw.permission),
         continue: asBoolean(raw.continue),
@@ -82,6 +80,21 @@ export function parseHarnessOutput(
         agentMessage: asString(raw.agent_message),
         followupMessage: asString(raw.followup_message),
         additionalContext: asString(raw.additional_context),
+      };
+    case "copilot":
+      return {
+        decision: asDecision(raw.permissionDecision) ?? asDecision(raw.permission),
+        reason: asString(raw.permissionDecisionReason) ?? asString(raw.reason),
+        additionalContext: asString(raw.additionalContext),
+        overwrite: asRecord(raw.modifiedArgs),
+      };
+    case "opencode":
+      return {
+        decision: asDecision(raw.decision) ?? asDecision(raw.permission),
+        continue: asBoolean(raw.continue),
+        reason: asString(raw.reason),
+        additionalContext: asString(raw.additionalContext),
+        overwrite: asRecord(raw.overwrite),
       };
     case "antigravity": {
       const hookDecision = asDecision(raw.decision);
@@ -416,6 +429,43 @@ function formatCanonical(result: CanonicalHookResult): FormattedHookOutput {
   return { stdoutJson: out, exitCode: 0 };
 }
 
+function formatCopilot(
+  event: CanonicalHookEvent,
+  result: CanonicalHookResult,
+): FormattedHookOutput {
+  const out: Record<string, unknown> = {};
+  const combinedReason = buildCombinedReason(result);
+  const isPreTool = event === "beforeShell" || event === "beforeMcp" || event === "preToolUse";
+
+  if (isPreTool) {
+    if (result.decision === "deny" || result.continue === false) {
+      out.permissionDecision = "deny";
+    } else if (result.decision === "ask" || result.decision === "force_ask") {
+      out.permissionDecision = "ask";
+    } else if (result.decision === "allow") {
+      out.permissionDecision = "allow";
+    }
+    if (combinedReason) out.permissionDecisionReason = combinedReason;
+    if (result.overwrite) out.modifiedArgs = result.overwrite;
+  } else if (combinedReason) {
+    out.permissionDecisionReason = combinedReason;
+  }
+
+  if (result.additionalContext) out.additionalContext = result.additionalContext;
+  return { stdoutJson: out, exitCode: 0 };
+}
+
+function formatOpencode(result: CanonicalHookResult): FormattedHookOutput {
+  const out: Record<string, unknown> = {};
+  const combinedReason = buildCombinedReason(result);
+  if (result.decision !== undefined) out.decision = result.decision;
+  else if (result.continue === false) out.decision = "deny";
+  if (combinedReason) out.reason = combinedReason;
+  if (result.additionalContext) out.additionalContext = result.additionalContext;
+  if (result.overwrite) out.overwrite = result.overwrite;
+  return { stdoutJson: out, exitCode: 0 };
+}
+
 /** Format a canonical hook result for the calling harness's stdout contract. */
 export function formatHookOutput(
   targetHarness: HarnessId,
@@ -429,9 +479,11 @@ export function formatHookOutput(
     case "antigravity":
       return formatAntigravity(event, result, input);
     case "cursor":
-    case "opencode":
-    case "copilot":
       return formatCursor(result);
+    case "copilot":
+      return formatCopilot(event, result);
+    case "opencode":
+      return formatOpencode(result);
     case "codex":
       return formatCodex(event, result);
     case "claude-code":

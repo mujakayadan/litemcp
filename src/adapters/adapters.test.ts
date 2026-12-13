@@ -1,16 +1,20 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { compilePlugin, readPlugin } from "../compiler.ts";
 import { parseFrontmatter } from "../frontmatter.ts";
 import { type DispatchManifest, dispatchHooks } from "../runtime/dispatch.ts";
+import { normalizeHookInput } from "../runtime/normalize.ts";
+import { formatHookOutput, parseHarnessOutput } from "../runtime/serialize.ts";
 import type { CanonicalPlugin } from "../types.ts";
 import { buildAntigravityDispatchTargets, compileToAntigravity } from "./antigravity.ts";
 import { compileToCodex, readCodexPlugin } from "./codex.ts";
 import { compileToCopilot, readCopilotPlugin } from "./copilot.ts";
 import { buildCursorDispatchTargets, compileToCursor, writeCursorDispatcher } from "./cursor.ts";
 import { compileToGeminiCli, readGeminiCliPlugin } from "./gemini.ts";
+import { compileToOpenCode } from "./opencode.ts";
 
 const tempDirs: string[] = [];
 
@@ -875,5 +879,105 @@ MODE = "read"
     expect(copilotRoundTrip.agents).toHaveLength(1);
     expect(copilotRoundTrip.agents[0]?.name).toBe("security-reviewer");
     expect(copilotRoundTrip.agents[0]?.tools).toEqual(["read", "search"]);
+  });
+
+  it("compiles and normalizes lifecycle hooks for Copilot and OpenCode", async () => {
+    const src = makeTempDir("litemcp-hooks-src-");
+    const copilotOut = makeTempDir("litemcp-hooks-copilot-");
+    const opencodeOut = makeTempDir("litemcp-hooks-opencode-");
+    const guardScript = join(src, "guard.mjs");
+    writeFileSync(
+      guardScript,
+      `let raw = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => (raw += c));
+process.stdin.on("end", () => {
+  const input = JSON.parse(raw || "{}");
+  if ((input.command || "").includes("rm -rf")) {
+    process.stdout.write(JSON.stringify({ decision: "deny", reason: "Blocked destructive rm" }));
+  } else {
+    process.stdout.write(JSON.stringify({ decision: "allow" }));
+  }
+});
+`,
+      "utf8",
+    );
+
+    const plugin: CanonicalPlugin = {
+      name: "ops-guard",
+      version: "1.0.0",
+      description: "Guard plugin",
+      sourceDir: src,
+      sourceHarness: "canonical",
+      mcpServers: [],
+      hooks: [
+        {
+          event: "beforeShell",
+          command: `node ${guardScript}`,
+          failClosed: true,
+          timeoutSec: 15,
+        },
+      ],
+      rules: [],
+      skills: [],
+      agents: [],
+    };
+
+    const copilotRes = compileToCopilot(plugin, { target: "copilot", outDir: copilotOut });
+    expect(copilotRes.warnings).toHaveLength(0);
+    const copilotHooks = JSON.parse(
+      readFileSync(join(copilotOut, ".github", "hooks", "hooks.json"), "utf8"),
+    ) as { version: number; hooks: Record<string, Array<{ command: string }>> };
+    expect(copilotHooks.version).toBe(1);
+    expect(copilotHooks.hooks.preToolUse?.[0]?.command).toContain("--from copilot");
+    const copilotRoundTrip = readCopilotPlugin(copilotOut);
+    expect(copilotRoundTrip.hooks).toHaveLength(1);
+
+    const normCopilot = normalizeHookInput(
+      { toolName: "bash", toolArgs: { command: "rm -rf /" }, sessionId: "s1", cwd: src },
+      { harness: "copilot" },
+    );
+    expect(normCopilot.event).toBe("beforeShell");
+    expect(normCopilot.command).toBe("rm -rf /");
+    const formattedCopilot = formatHookOutput("copilot", "beforeShell", {
+      decision: "deny",
+      reason: "Blocked destructive rm",
+    });
+    expect(formattedCopilot.stdoutJson).toEqual({
+      permissionDecision: "deny",
+      permissionDecisionReason: "Blocked destructive rm",
+    });
+    expect(parseHarnessOutput("copilot", formattedCopilot.stdoutJson, 0).decision).toBe("deny");
+
+    const cliPath = join(process.cwd(), "src", "cli.ts");
+    const opencodeRes = compileToOpenCode(plugin, {
+      target: "opencode",
+      outDir: opencodeOut,
+      litemcpBin: [process.execPath, cliPath],
+    });
+    expect(opencodeRes.warnings).toHaveLength(0);
+    const pluginJsPath = join(opencodeOut, ".opencode", "plugins", "litemcp-hooks.js");
+    expect(existsSync(pluginJsPath)).toBe(true);
+    const mod = (await import(pathToFileURL(pluginJsPath).href)) as {
+      default: (ctx: { directory: string }) => Promise<{
+        "tool.execute.before": (
+          input: { tool: string; sessionID: string },
+          output: { args: Record<string, unknown> },
+        ) => Promise<void>;
+      }>;
+    };
+    const hooksObj = await mod.default({ directory: src });
+    await expect(
+      hooksObj["tool.execute.before"](
+        { tool: "bash", sessionID: "s1" },
+        { args: { command: "echo safe" } },
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      hooksObj["tool.execute.before"](
+        { tool: "bash", sessionID: "s1" },
+        { args: { command: "rm -rf /" } },
+      ),
+    ).rejects.toThrow("Blocked destructive rm");
   });
 });

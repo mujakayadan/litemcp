@@ -3,6 +3,8 @@ import { basename, join, resolve } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "../frontmatter.ts";
 import type {
   CanonicalAgent,
+  CanonicalHookEntry,
+  CanonicalHookEvent,
   CanonicalMcpServer,
   CanonicalPlugin,
   CanonicalRule,
@@ -14,10 +16,12 @@ import {
   asString,
   asStringArray,
   asStringRecord,
+  copyPluginRuntime,
   ensureDir,
   inferFirstLineDescription,
   readJsonObject,
   readSkillsDirectory,
+  resolveLitemcpBinParts,
   resolveRootTokens,
   writeJsonFile,
   writeSkillsDirectory,
@@ -30,8 +34,119 @@ export function isCopilotPluginDir(dir: string): boolean {
     existsSync(join(dir, ".github", "copilot-instructions.md")) ||
     existsSync(join(dir, ".github", "instructions")) ||
     existsSync(join(dir, ".github", "skills")) ||
-    existsSync(join(dir, ".github", "agents"))
+    existsSync(join(dir, ".github", "agents")) ||
+    existsSync(join(dir, ".github", "hooks"))
   );
+}
+
+function mapCopilotHookEvent(eventName: string): CanonicalHookEvent | undefined {
+  switch (eventName) {
+    case "sessionStart":
+      return "sessionStart";
+    case "userPromptSubmitted":
+    case "onUserPromptTransformed":
+      return "beforePrompt";
+    case "preToolUse":
+    case "onPreToolUse":
+      return "preToolUse";
+    case "postToolUse":
+    case "onPostToolUse":
+      return "postToolUse";
+    case "sessionEnd":
+    case "onSessionEnd":
+      return "stop";
+    default:
+      return undefined;
+  }
+}
+
+function toCopilotHookEvent(event: CanonicalHookEvent): string {
+  switch (event) {
+    case "sessionStart":
+      return "sessionStart";
+    case "beforePrompt":
+      return "userPromptSubmitted";
+    case "beforeShell":
+    case "beforeMcp":
+    case "preToolUse":
+      return "preToolUse";
+    case "afterShell":
+    case "afterMcp":
+    case "afterFileEdit":
+    case "postToolUse":
+      return "postToolUse";
+    case "stop":
+      return "sessionEnd";
+    default: {
+      const exhaustive: never = event;
+      return exhaustive;
+    }
+  }
+}
+
+function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '\\"')}"`;
+}
+
+function buildCopilotHookCommand(
+  plugin: CanonicalPlugin,
+  hook: CanonicalHookEntry,
+  runtimeRoot: string,
+  litemcpBin: string | string[] | undefined,
+): string {
+  if (plugin.sourceHarness === "copilot") {
+    return resolveRootTokens(hook.command, runtimeRoot);
+  }
+  const parts = [
+    ...resolveLitemcpBinParts(litemcpBin).map(shellQuote),
+    "hook",
+    "--from",
+    "copilot",
+    "--to",
+    plugin.sourceHarness,
+    "--event",
+    hook.event,
+    "--plugin-root",
+    shellQuote(runtimeRoot),
+  ];
+  if (plugin.mcpServers.length > 0 && (hook.event === "beforeMcp" || hook.event === "afterMcp")) {
+    parts.push("--mcp-servers", shellQuote(plugin.mcpServers.map((s) => s.name).join(",")));
+  }
+  if (hook.commandMatcher) {
+    parts.push("--match-command-b64", Buffer.from(hook.commandMatcher, "utf8").toString("base64"));
+  }
+  if (hook.failClosed) parts.push("--fail-closed");
+  parts.push("--cmd-b64", Buffer.from(hook.command, "utf8").toString("base64"));
+  return parts.join(" ");
+}
+
+function readCopilotHooks(hooksDir: string): CanonicalHookEntry[] {
+  if (!existsSync(hooksDir)) return [];
+  const entries: CanonicalHookEntry[] = [];
+  for (const entry of readdirSync(hooksDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+    const doc = readJsonObject(join(hooksDir, entry.name));
+    if (doc.disableAllHooks === true) continue;
+    const rawHooks = doc.hooks;
+    if (!rawHooks || typeof rawHooks !== "object" || Array.isArray(rawHooks)) continue;
+    for (const [eventName, rawList] of Object.entries(rawHooks as Record<string, unknown>)) {
+      const event = mapCopilotHookEvent(eventName);
+      if (!event || !Array.isArray(rawList)) continue;
+      for (const item of rawList) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const handler = item as Record<string, unknown>;
+        const command = asString(handler.command);
+        if (!command) continue;
+        entries.push({
+          event,
+          command,
+          timeoutSec: typeof handler.timeoutSec === "number" ? handler.timeoutSec : undefined,
+        });
+      }
+    }
+  }
+  return entries;
 }
 
 function readCopilotAgents(agentsDir: string): CanonicalAgent[] {
@@ -128,7 +243,7 @@ export function readCopilotPlugin(pluginDir: string): CanonicalPlugin {
     sourceDir,
     sourceHarness: "copilot",
     mcpServers: readCopilotMcp(sourceDir),
-    hooks: [],
+    hooks: readCopilotHooks(join(sourceDir, ".github", "hooks")),
     rules,
     skills: readSkillsDirectory(join(sourceDir, ".github", "skills")),
     agents: readCopilotAgents(join(sourceDir, ".github", "agents")),
@@ -138,17 +253,31 @@ export function readCopilotPlugin(pluginDir: string): CanonicalPlugin {
 /** Compile a canonical plugin into GitHub Copilot `.github/` + `.vscode/mcp.json` files. */
 export function compileToCopilot(plugin: CanonicalPlugin, options: CompileOptions): CompileResult {
   const outDir = resolve(options.outDir);
-  const runtimeRoot = plugin.sourceDir;
+  const runtimeMode = options.runtime ?? "reference";
+  const runtimeRoot = runtimeMode === "copy" ? outDir : plugin.sourceDir;
   const filesWritten: string[] = [];
   const warnings: DiagnosticWarning[] = [];
   ensureDir(outDir);
 
-  if (plugin.hooks.length > 0) {
-    warnings.push({
-      severity: "warn",
-      component: "hooks",
-      message: `Copilot customization files do not map ${plugin.hooks.length} lifecycle hook(s); skipped.`,
-    });
+  if (runtimeMode === "copy" && plugin.sourceDir !== outDir) {
+    filesWritten.push(...copyPluginRuntime(plugin.sourceDir, outDir));
+  }
+
+  if (plugin.hooks.length > 0 && !options.skipHooks) {
+    const hooks: Record<string, Array<Record<string, unknown>>> = {};
+    for (const hook of plugin.hooks) {
+      const eventName = toCopilotHookEvent(hook.event);
+      const handler: Record<string, unknown> = {
+        type: "command",
+        command: buildCopilotHookCommand(plugin, hook, runtimeRoot, options.litemcpBin),
+      };
+      if (hook.timeoutSec !== undefined) handler.timeoutSec = hook.timeoutSec;
+      if (!hooks[eventName]) hooks[eventName] = [];
+      hooks[eventName]?.push(handler);
+    }
+    const hooksPath = join(outDir, ".github", "hooks", "hooks.json");
+    writeJsonFile(hooksPath, { version: 1, hooks });
+    filesWritten.push(hooksPath);
   }
   for (const agent of plugin.agents) {
     const agentPath = join(outDir, ".github", "agents", `${agent.name}.agent.md`);
