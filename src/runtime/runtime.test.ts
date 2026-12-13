@@ -190,4 +190,27 @@ process.stdin.on("end", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("formats Codex stop followupMessage as decision=block and preserves ask confirmation intent without emitting invalid ask permissionDecision", () => {
+    const stopOut = formatHookOutput("codex", "stop", {
+      followupMessage: "Run ops-standards review.",
+    });
+    expect(stopOut.stdoutJson).toEqual({
+      decision: "block",
+      reason: "Run ops-standards review.",
+      systemMessage: "Run ops-standards review.",
+    });
+    const parsedStop = parseHarnessOutput("codex", stopOut.stdoutJson, 0);
+    expect(parsedStop.followupMessage).toBe("Run ops-standards review.");
+    expect(parsedStop.decision).toBe("deny");
+
+    const askOut = formatHookOutput("codex", "beforeMcp", {
+      decision: "ask",
+      userMessage: "Approve PR merge",
+    });
+    const specific = askOut.stdoutJson.hookSpecificOutput as Record<string, unknown> | undefined;
+    expect(specific?.permissionDecision).toBeUndefined();
+    expect(specific?.additionalContext).toBe("Confirmation required: Approve PR merge");
+    expect(askOut.stdoutJson.systemMessage).toBe("Approve PR merge");
+  });
 });
