@@ -365,16 +365,11 @@ function escapeHtml(text: string): string {
 
 function openBrowserUrl(url: string): void {
   if (process.platform === "win32") {
-    const child = spawn(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", "Start-Process $env:LITEMCP_APPROVAL_URL"],
-      {
-        detached: true,
-        stdio: "ignore",
-        windowsHide: true,
-        env: { ...process.env, LITEMCP_APPROVAL_URL: url },
-      },
-    );
+    const child = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", url], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
     child.unref();
     return;
   }
@@ -799,7 +794,7 @@ export async function runStandaloneEnrollFlow(options?: {
           createdAt: new Date().toISOString(),
         };
         savePasskey(stored, storePath);
-        res.writeHead(200, { "content-type": "application/json" });
+        res.writeHead(200, { "content-type": "application/json", connection: "close" });
         res.end(JSON.stringify({ ok: true, id: stored.id }));
         finish(stored);
       } catch (err) {
@@ -831,6 +826,7 @@ export async function runStandaloneEnrollFlow(options?: {
   } finally {
     clearTimeout(timer);
     server.close();
+    server.closeAllConnections();
   }
 }
 
@@ -911,7 +907,7 @@ export async function requestHumanApproval(
             rec.id,
             typeof body.reason === "string" ? body.reason : "Denied by user.",
           );
-          res.writeHead(200, { "content-type": "application/json" });
+          res.writeHead(200, { "content-type": "application/json", connection: "close" });
           res.end(JSON.stringify({ ok: true, receipt }));
           return;
         }
@@ -926,11 +922,11 @@ export async function requestHumanApproval(
           [`http://localhost:${boundPort}`, `http://127.0.0.1:${boundPort}`],
         );
         if (!verified.ok) {
-          res.writeHead(403, { "content-type": "application/json" });
+          res.writeHead(403, { "content-type": "application/json", connection: "close" });
           res.end(JSON.stringify({ error: verified.error }));
           return;
         }
-        res.writeHead(200, { "content-type": "application/json" });
+        res.writeHead(200, { "content-type": "application/json", connection: "close" });
         res.end(JSON.stringify({ ok: true, receipt: verified.receipt }));
       } catch (err) {
         res.writeHead(400, { "content-type": "application/json" });
@@ -957,5 +953,6 @@ export async function requestHumanApproval(
     return settled ?? rec.receipt;
   } finally {
     server.close();
+    server.closeAllConnections();
   }
 }
