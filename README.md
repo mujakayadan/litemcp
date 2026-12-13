@@ -28,7 +28,7 @@ LLM providers all have their own request schemas, so LiteLLM sits in front and s
 | **MCP servers** | `mcp.json` (`${env:X}`) | `mcp_config.json` (`${X}` + `variables`) | `.mcp.json` (`type: "http"`) | `httpUrl` in manifest | `mcp` (`local` / `remote`, `{env:X}`) | `servers` (`stdio` / `http`) | `[mcp_servers.*]` TOML |
 | **Hooks** | `hooks/hooks.json` (`beforeShellExecution`) | `hooks.json` (`PreToolUse`, `decision`) | `hooks/hooks.json` (`PreToolUse`) | `hooks/hooks.json` (`BeforeTool`) | n/a | n/a | n/a |
 | **Rules** | `rules/*.mdc` | `rules/*.md` (`trigger`) | `rules/*.md` (`paths`) + `CLAUDE.md` | `GEMINI.md` | `AGENTS.md` | `.github/copilot-instructions.md` + `*.instructions.md` | `AGENTS.md` |
-| **Skills & agents** | `skills/`, `agents/` | `skills/`, `agents/` | `skills/`, `commands/`, `agents/` | `skills/`, `commands/*.toml` | `.opencode/skills/`, `.opencode/agents/` | `.github/skills/` | `skills/`, `prompts/` |
+| **Skills & agents** | `skills/`, `agents/` | `skills/`, `agents/` | `skills/`, `commands/`, `agents/` | `skills/`, `commands/*.toml`, `agents/` | `.opencode/skills/`, `.opencode/agents/` | `.github/skills/`, `.github/agents/*.agent.md` | `skills/`, `prompts/`, `.codex/agents/*.toml` |
 
 ## How it works
 
