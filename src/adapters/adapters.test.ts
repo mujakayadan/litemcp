@@ -7,6 +7,7 @@ import { parseFrontmatter } from "../frontmatter.ts";
 import { type DispatchManifest, dispatchHooks } from "../runtime/dispatch.ts";
 import type { CanonicalPlugin } from "../types.ts";
 import { buildAntigravityDispatchTargets, compileToAntigravity } from "./antigravity.ts";
+import { compileToCodex } from "./codex.ts";
 import { buildCursorDispatchTargets, compileToCursor, writeCursorDispatcher } from "./cursor.ts";
 
 const tempDirs: string[] = [];
@@ -22,6 +23,52 @@ afterEach(() => {
     const dir = tempDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe("Codex native plugin output", () => {
+  it("writes a native manifest, MCP auth config, and bridged hooks", () => {
+    const source = makeTempDir("litemcp-codex-src-");
+    const outDir = makeTempDir("litemcp-codex-out-");
+    const plugin: CanonicalPlugin = {
+      name: "demo-plugin",
+      version: "1.2.3",
+      description: "A demo",
+      sourceDir: source,
+      sourceHarness: "cursor",
+      mcpServers: [
+        {
+          name: "ops-read",
+          url: "http://127.0.0.1:47821/mcp/ops",
+          headers: { Authorization: "Bearer ${env:OPS_MCP_TOKEN}" },
+        },
+      ],
+      hooks: [
+        { event: "beforeShell", command: "node ${PLUGIN_ROOT}/hooks/guard.mjs", failClosed: true },
+      ],
+      rules: [],
+      skills: [],
+      agents: [],
+    };
+
+    compileToCodex(plugin, { target: "codex", outDir, litemcpBin: "litemcp" });
+
+    const manifest = JSON.parse(readFileSync(join(outDir, ".codex-plugin", "plugin.json"), "utf8"));
+    expect(manifest).toMatchObject({
+      name: "demo-plugin",
+      version: "1.2.3",
+      mcpServers: "./.mcp.json",
+      hooks: "./hooks/hooks.json",
+    });
+    const mcp = JSON.parse(readFileSync(join(outDir, ".mcp.json"), "utf8"));
+    expect(mcp.mcpServers.ops_read).toEqual({
+      type: "http",
+      url: "http://127.0.0.1:47821/mcp/ops",
+      bearer_token_env_var: "OPS_MCP_TOKEN",
+    });
+    const hooks = JSON.parse(readFileSync(join(outDir, "hooks", "hooks.json"), "utf8"));
+    expect(hooks.hooks.PreToolUse[0].matcher).toBe("^Bash$");
+    expect(hooks.hooks.PreToolUse[0].hooks[0].command).toContain("hook --from codex --to cursor");
+  });
 });
 
 function createFixtureCursorPlugin(root: string): void {

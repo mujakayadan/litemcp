@@ -249,7 +249,8 @@ async function runCompile(args: ParsedArgs): Promise<void> {
   const outDir = stringFlag(args.flags, "out");
   if (!outDir) throw new Error("compile requires --out <out-dir>");
 
-  const runtimeRaw = stringFlag(args.flags, "runtime") ?? "reference";
+  const runtimeRaw =
+    stringFlag(args.flags, "runtime") ?? (target === "antigravity" ? "reference" : "copy");
   if (runtimeRaw !== "reference" && runtimeRaw !== "copy") {
     throw new Error(`Invalid --runtime "${runtimeRaw}". Expected reference or copy.`);
   }

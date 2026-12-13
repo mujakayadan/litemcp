@@ -5,7 +5,7 @@ import type { DispatchManifest } from "./runtime/dispatch.ts";
 import { expandHomePath } from "./runtime/proxy.ts";
 
 export type DoctorStatus = "pass" | "warn" | "fail";
-export type CompiledPluginLayout = "antigravity" | "cursor";
+export type CompiledPluginLayout = "antigravity" | "cursor" | "codex";
 
 export interface DoctorCheck {
   id: string;
@@ -110,6 +110,7 @@ function isLoopbackOrigin(rawUrl: string): string | undefined {
 }
 
 function detectCompiledLayout(pluginDir: string): CompiledPluginLayout | undefined {
+  const hasCodexManifest = existsSync(join(pluginDir, ".codex-plugin", "plugin.json"));
   const hasCursorManifest = existsSync(join(pluginDir, ".cursor-plugin", "plugin.json"));
   const hasCursorFiles =
     hasCursorManifest ||
@@ -120,6 +121,7 @@ function detectCompiledLayout(pluginDir: string): CompiledPluginLayout | undefin
     existsSync(join(pluginDir, "mcp_config.json")) ||
     existsSync(join(pluginDir, "hooks.json"));
 
+  if (hasCodexManifest) return "codex";
   if (hasCursorManifest) return "cursor";
   if (hasAntigravityFiles) return "antigravity";
   if (hasCursorFiles) return "cursor";
@@ -155,7 +157,8 @@ function inspectMcpConfigFile(
   discoveredProbes: Set<string>,
   tokenRequirements: Map<string, TokenRequirement>,
 ): void {
-  const fileLabel = layout === "cursor" ? "mcp.json" : "mcp_config.json";
+  const fileLabel =
+    layout === "cursor" ? "mcp.json" : layout === "codex" ? ".mcp.json" : "mcp_config.json";
   try {
     const doc = readJsonStrict(mcpPath);
     const servers = doc.mcpServers;
@@ -180,7 +183,16 @@ function inspectMcpConfigFile(
         if (health) discoveredProbes.add(health);
       }
       collectRecordEnvRequirements(server.headers, tokenRequirements);
+      collectRecordEnvRequirements(server.http_headers, tokenRequirements);
       collectRecordEnvRequirements(server.env, tokenRequirements);
+      if (typeof server.bearer_token_env_var === "string") {
+        addEnvRequirement(tokenRequirements, server.bearer_token_env_var);
+      }
+      if (server.env_http_headers && typeof server.env_http_headers === "object") {
+        for (const envVar of Object.values(server.env_http_headers as Record<string, unknown>)) {
+          if (typeof envVar === "string") addEnvRequirement(tokenRequirements, envVar);
+        }
+      }
 
       if (Array.isArray(server.args) && server.args.includes("mcp-proxy")) {
         const urls = extractFlagValues(server.args, "--url");
@@ -225,8 +237,15 @@ function inspectCompiledPlugin(
   const manifestPath =
     target.layout === "cursor"
       ? join(target.dir, ".cursor-plugin", "plugin.json")
-      : join(target.dir, "plugin.json");
-  const manifestLabel = target.layout === "cursor" ? ".cursor-plugin/plugin.json" : "plugin.json";
+      : target.layout === "codex"
+        ? join(target.dir, ".codex-plugin", "plugin.json")
+        : join(target.dir, "plugin.json");
+  const manifestLabel =
+    target.layout === "cursor"
+      ? ".cursor-plugin/plugin.json"
+      : target.layout === "codex"
+        ? ".codex-plugin/plugin.json"
+        : "plugin.json";
 
   if (existsSync(manifestPath)) {
     try {
@@ -241,16 +260,17 @@ function inspectCompiledPlugin(
   }
 
   const hooksPath =
-    target.layout === "cursor"
+    target.layout === "cursor" || target.layout === "codex"
       ? join(target.dir, "hooks", "hooks.json")
       : join(target.dir, "hooks.json");
-  const hooksLabel = target.layout === "cursor" ? "hooks/hooks.json" : "hooks.json";
+  const hooksLabel =
+    target.layout === "cursor" || target.layout === "codex" ? "hooks/hooks.json" : "hooks.json";
 
   if (existsSync(hooksPath)) {
     try {
       const hooksDoc = readJsonStrict(hooksPath);
       if (
-        target.layout === "cursor" &&
+        (target.layout === "cursor" || target.layout === "codex") &&
         hooksDoc.hooks !== undefined &&
         (!hooksDoc.hooks || typeof hooksDoc.hooks !== "object" || Array.isArray(hooksDoc.hooks))
       ) {
@@ -266,7 +286,11 @@ function inspectCompiledPlugin(
   }
 
   const mcpPath =
-    target.layout === "cursor" ? join(target.dir, "mcp.json") : join(target.dir, "mcp_config.json");
+    target.layout === "cursor"
+      ? join(target.dir, "mcp.json")
+      : target.layout === "codex"
+        ? join(target.dir, ".mcp.json")
+        : join(target.dir, "mcp_config.json");
   if (existsSync(mcpPath)) {
     inspectMcpConfigFile(
       mcpPath,
@@ -434,9 +458,11 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
 
       let antigravityCount = 0;
       let cursorCount = 0;
+      let codexCount = 0;
       for (const target of targets) {
         if (target.layout === "antigravity") antigravityCount += 1;
-        else cursorCount += 1;
+        else if (target.layout === "cursor") cursorCount += 1;
+        else codexCount += 1;
         inspectCompiledPlugin(target, checks, variablePlugins, discoveredProbes, tokenRequirements);
       }
 
@@ -444,6 +470,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       const layoutSummary: string[] = [];
       if (antigravityCount > 0) layoutSummary.push(`${antigravityCount} antigravity`);
       if (cursorCount > 0) layoutSummary.push(`${cursorCount} cursor`);
+      if (codexCount > 0) layoutSummary.push(`${codexCount} codex`);
 
       checks.push({
         id: "bundles:plugins",

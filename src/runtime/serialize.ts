@@ -73,7 +73,6 @@ export function parseHarnessOutput(
         overwrite: asRecord(raw.overwrite),
       };
     case "cursor":
-    case "codex":
     case "opencode":
     case "copilot":
       return {
@@ -99,6 +98,18 @@ export function parseHarnessOutput(
         additionalContext: asString(sysMsg?.systemMessage),
         followupMessage: raw.decision === "continue" ? asString(raw.reason) : undefined,
         overwrite: asRecord(raw.overwrite),
+      };
+    }
+    case "codex": {
+      const specific = asRecord(raw.hookSpecificOutput);
+      const decision = specific?.permissionDecision ?? raw.decision;
+      return {
+        decision: decision === "block" ? "deny" : asDecision(decision),
+        continue: raw.decision === "block" ? false : asBoolean(raw.continue),
+        reason: asString(specific?.permissionDecisionReason ?? raw.reason ?? raw.stopReason),
+        userMessage: asString(raw.systemMessage),
+        additionalContext: asString(specific?.additionalContext),
+        followupMessage: raw.decision === "block" ? asString(raw.reason) : undefined,
       };
     }
     case "claude-code":
@@ -291,6 +302,84 @@ function formatClaude(event: CanonicalHookEvent, result: CanonicalHookResult): F
   }
 }
 
+function formatCodex(event: CanonicalHookEvent, result: CanonicalHookResult): FormattedHookOutput {
+  const reason = buildCombinedReason(result);
+  const context = result.additionalContext ?? result.agentMessage;
+  switch (event) {
+    case "beforeShell":
+    case "beforeMcp":
+    case "preToolUse": {
+      const hookSpecificOutput: Record<string, unknown> = { hookEventName: "PreToolUse" };
+      if (
+        result.decision === "deny" ||
+        result.decision === "force_ask" ||
+        result.continue === false
+      ) {
+        hookSpecificOutput.permissionDecision = "deny";
+        if (reason) hookSpecificOutput.permissionDecisionReason = reason;
+      } else if (result.decision === "allow") {
+        hookSpecificOutput.permissionDecision = "allow";
+      }
+      if (result.additionalContext) hookSpecificOutput.additionalContext = result.additionalContext;
+      return Object.keys(hookSpecificOutput).length > 1
+        ? { stdoutJson: { hookSpecificOutput }, exitCode: 0 }
+        : { stdoutJson: {}, exitCode: 0 };
+    }
+    case "beforePrompt":
+      if (result.decision === "deny" || result.continue === false) {
+        return {
+          stdoutJson: { decision: "block", reason: reason ?? "Blocked by hook." },
+          exitCode: 0,
+        };
+      }
+      return context
+        ? {
+            stdoutJson: {
+              hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context },
+            },
+            exitCode: 0,
+          }
+        : { stdoutJson: {}, exitCode: 0 };
+    case "sessionStart":
+      return context
+        ? {
+            stdoutJson: {
+              hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context },
+            },
+            exitCode: 0,
+          }
+        : { stdoutJson: {}, exitCode: 0 };
+    case "stop": {
+      const systemMessage = result.followupMessage ?? context ?? reason;
+      return systemMessage
+        ? {
+            stdoutJson: {
+              ...(result.continue === false ? { continue: false, stopReason: systemMessage } : {}),
+              systemMessage,
+            },
+            exitCode: 0,
+          }
+        : { stdoutJson: {}, exitCode: 0 };
+    }
+    case "afterShell":
+    case "afterMcp":
+    case "afterFileEdit":
+    case "postToolUse":
+      return result.continue === false || result.decision === "deny"
+        ? { stdoutJson: { decision: "block", reason: reason ?? "Blocked by hook." }, exitCode: 0 }
+        : result.agentMessage || result.userMessage
+          ? {
+              stdoutJson: { systemMessage: result.agentMessage ?? result.userMessage },
+              exitCode: 0,
+            }
+          : { stdoutJson: {}, exitCode: 0 };
+    default: {
+      const exhaustive: never = event;
+      return { stdoutJson: {}, exitCode: exhaustive };
+    }
+  }
+}
+
 function formatCanonical(result: CanonicalHookResult): FormattedHookOutput {
   const out: Record<string, unknown> = {};
   if (result.decision !== undefined) out.decision = result.decision;
@@ -317,10 +406,11 @@ export function formatHookOutput(
     case "antigravity":
       return formatAntigravity(event, result, input);
     case "cursor":
-    case "codex":
     case "opencode":
     case "copilot":
       return formatCursor(result);
+    case "codex":
+      return formatCodex(event, result);
     case "claude-code":
     case "gemini-cli":
       return formatClaude(event, result);
