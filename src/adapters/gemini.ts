@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
+import { parseFrontmatter, serializeFrontmatter } from "../frontmatter.ts";
 import type {
+  CanonicalAgent,
   CanonicalHookEntry,
   CanonicalHookEvent,
   CanonicalMcpServer,
@@ -146,6 +148,30 @@ function readGeminiHooks(hooksPath: string): CanonicalHookEntry[] {
   return entries;
 }
 
+function readGeminiAgents(agentsDir: string): CanonicalAgent[] {
+  if (!existsSync(agentsDir)) return [];
+  const agents: CanonicalAgent[] = [];
+  for (const entry of readdirSync(agentsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const filePath = join(agentsDir, entry.name);
+    const parsed = parseFrontmatter(readFileSync(filePath, "utf8"));
+    const fallbackName = entry.name.replace(/\.md$/, "");
+    const name = asString(parsed.data.name) ?? fallbackName;
+    const description =
+      asString(parsed.data.description) ?? inferFirstLineDescription(parsed.body, name);
+    const tools = Array.isArray(parsed.data.tools) ? parsed.data.tools : undefined;
+    agents.push({
+      name,
+      description,
+      model: asString(parsed.data.model),
+      tools,
+      prompt: parsed.body,
+      sourcePath: filePath,
+    });
+  }
+  return agents;
+}
+
 /** Read a Gemini CLI extension directory into the canonical plugin representation. */
 export function readGeminiCliPlugin(pluginDir: string): CanonicalPlugin {
   const sourceDir = resolve(pluginDir);
@@ -179,7 +205,7 @@ export function readGeminiCliPlugin(pluginDir: string): CanonicalPlugin {
     hooks: readGeminiHooks(join(sourceDir, "hooks", "hooks.json")),
     rules,
     skills,
-    agents: [],
+    agents: readGeminiAgents(join(sourceDir, "agents")),
   };
 }
 
@@ -228,12 +254,19 @@ export function compileToGeminiCli(
     filesWritten.push(...copyPluginRuntime(plugin.sourceDir, outDir));
   }
 
-  if (plugin.agents.length > 0) {
-    warnings.push({
-      severity: "warn",
-      component: "agents",
-      message: `Gemini CLI extensions do not support ${plugin.agents.length} subagent definition(s); skipped.`,
-    });
+  for (const agent of plugin.agents) {
+    const agentPath = join(outDir, "agents", `${agent.name}.md`);
+    const text = serializeFrontmatter(
+      {
+        name: agent.name,
+        description: agent.description,
+        model: agent.model,
+        tools: agent.tools,
+      },
+      agent.prompt,
+    );
+    writeTextFile(agentPath, text);
+    filesWritten.push(agentPath);
   }
 
   const manifest: Record<string, unknown> = {

@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type {
+  CanonicalAgent,
   CanonicalHookEntry,
   CanonicalMcpServer,
   CanonicalPlugin,
@@ -191,6 +192,63 @@ function addVariableIfMissing(vars: McpVariable[], name: string): void {
   }
 }
 
+function parseCodexAgentToml(
+  raw: string,
+  fallbackName: string,
+  sourcePath: string,
+): CanonicalAgent {
+  const nameMatch = raw.match(/^\s*name\s*=\s*("[^"]*"|'[^']*')/m);
+  const descMatch = raw.match(/^\s*description\s*=\s*("[^"]*"|'[^']*')/m);
+  const modelMatch = raw.match(/^\s*model\s*=\s*("[^"]*"|'[^']*')/m);
+  const sandboxMatch = raw.match(/^\s*sandbox_mode\s*=\s*("[^"]*"|'[^']*')/m);
+  const tripleMatch = raw.match(
+    /^\s*(?:developer_instructions|instructions)\s*=\s*"""([\s\S]*?)"""/m,
+  );
+  const singleMatch = raw.match(
+    /^\s*(?:developer_instructions|instructions)\s*=\s*("(?:\\.|[^"\\])*"|'[^']*')/m,
+  );
+  const name = nameMatch?.[1] ? unquoteTomlString(nameMatch[1]) : fallbackName;
+  const description = descMatch?.[1] ? unquoteTomlString(descMatch[1]) : `Subagent ${name}.`;
+  const model = modelMatch?.[1] ? unquoteTomlString(modelMatch[1]) : undefined;
+  const sandboxMode = sandboxMatch?.[1] ? unquoteTomlString(sandboxMatch[1]) : undefined;
+  const prompt = tripleMatch?.[1]
+    ? tripleMatch[1].trim()
+    : singleMatch?.[1]
+      ? unquoteTomlString(singleMatch[1])
+      : "";
+  return {
+    name,
+    description,
+    model,
+    readonly: sandboxMode === "read-only" ? true : undefined,
+    prompt,
+    sourcePath,
+  };
+}
+
+function readCodexAgents(agentsDir: string): CanonicalAgent[] {
+  if (!existsSync(agentsDir)) return [];
+  const agents: CanonicalAgent[] = [];
+  for (const entry of readdirSync(agentsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".toml")) continue;
+    const filePath = join(agentsDir, entry.name);
+    const fallbackName = entry.name.replace(/\.toml$/, "");
+    agents.push(parseCodexAgentToml(readFileSync(filePath, "utf8"), fallbackName, filePath));
+  }
+  return agents;
+}
+
+function renderCodexAgentToml(agent: CanonicalAgent): string {
+  const lines: string[] = [
+    `name = ${tomlString(agent.name)}`,
+    `description = ${tomlString(agent.description || `Subagent ${agent.name}.`)}`,
+  ];
+  if (agent.model) lines.push(`model = ${tomlString(agent.model)}`);
+  if (agent.readonly) lines.push(`sandbox_mode = "read-only"`);
+  lines.push(`developer_instructions = ${tomlString(agent.prompt.trim())}`);
+  return `${lines.join("\n")}\n`;
+}
+
 /** Read a Codex bundle directory into the canonical plugin representation. */
 export function readCodexPlugin(pluginDir: string): CanonicalPlugin {
   const sourceDir = resolve(pluginDir);
@@ -226,7 +284,7 @@ export function readCodexPlugin(pluginDir: string): CanonicalPlugin {
     hooks: [],
     rules,
     skills,
-    agents: [],
+    agents: readCodexAgents(join(sourceDir, ".codex", "agents")),
   };
 }
 
@@ -490,10 +548,15 @@ export function compileToCodex(plugin: CanonicalPlugin, options: CompileOptions)
     filesWritten.push(hooksPath);
   }
   if (plugin.agents.length > 0) {
+    for (const agent of plugin.agents) {
+      const agentPath = join(outDir, ".codex", "agents", `${agent.name}.toml`);
+      writeTextFile(agentPath, renderCodexAgentToml(agent));
+      filesWritten.push(agentPath);
+    }
     warnings.push({
       severity: "warn",
       component: "agents",
-      message: `Codex does not support ${plugin.agents.length} subagent definition(s); skipped.`,
+      message: `Codex plugin packages do not load .codex/agents/*.toml automatically; emitted ${plugin.agents.length} agent(s) for $CODEX_HOME/agents or workspace .codex/agents use.`,
     });
   }
 

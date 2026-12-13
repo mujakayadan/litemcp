@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { parseFrontmatter, serializeFrontmatter } from "../frontmatter.ts";
 import type {
+  CanonicalAgent,
   CanonicalMcpServer,
   CanonicalPlugin,
   CanonicalRule,
@@ -14,6 +15,7 @@ import {
   asStringArray,
   asStringRecord,
   ensureDir,
+  inferFirstLineDescription,
   readJsonObject,
   readSkillsDirectory,
   resolveRootTokens,
@@ -27,8 +29,33 @@ export function isCopilotPluginDir(dir: string): boolean {
   return (
     existsSync(join(dir, ".github", "copilot-instructions.md")) ||
     existsSync(join(dir, ".github", "instructions")) ||
-    existsSync(join(dir, ".github", "skills"))
+    existsSync(join(dir, ".github", "skills")) ||
+    existsSync(join(dir, ".github", "agents"))
   );
+}
+
+function readCopilotAgents(agentsDir: string): CanonicalAgent[] {
+  if (!existsSync(agentsDir)) return [];
+  const agents: CanonicalAgent[] = [];
+  for (const entry of readdirSync(agentsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const filePath = join(agentsDir, entry.name);
+    const parsed = parseFrontmatter(readFileSync(filePath, "utf8"));
+    const fallbackName = entry.name.replace(/\.agent\.md$|\.md$/, "");
+    const name = asString(parsed.data.name) ?? fallbackName;
+    const description =
+      asString(parsed.data.description) ?? inferFirstLineDescription(parsed.body, name);
+    const tools = Array.isArray(parsed.data.tools) ? parsed.data.tools : undefined;
+    agents.push({
+      name,
+      description,
+      model: asString(parsed.data.model),
+      tools,
+      prompt: parsed.body,
+      sourcePath: filePath,
+    });
+  }
+  return agents;
 }
 
 function readCopilotMcp(sourceDir: string): CanonicalMcpServer[] {
@@ -104,7 +131,7 @@ export function readCopilotPlugin(pluginDir: string): CanonicalPlugin {
     hooks: [],
     rules,
     skills: readSkillsDirectory(join(sourceDir, ".github", "skills")),
-    agents: [],
+    agents: readCopilotAgents(join(sourceDir, ".github", "agents")),
   };
 }
 
@@ -123,12 +150,19 @@ export function compileToCopilot(plugin: CanonicalPlugin, options: CompileOption
       message: `Copilot customization files do not map ${plugin.hooks.length} lifecycle hook(s); skipped.`,
     });
   }
-  if (plugin.agents.length > 0) {
-    warnings.push({
-      severity: "warn",
-      component: "agents",
-      message: `Copilot adapter skipped ${plugin.agents.length} subagent definition(s).`,
-    });
+  for (const agent of plugin.agents) {
+    const agentPath = join(outDir, ".github", "agents", `${agent.name}.agent.md`);
+    const text = serializeFrontmatter(
+      {
+        name: agent.name,
+        description: agent.description,
+        model: agent.model,
+        tools: agent.tools,
+      },
+      agent.prompt,
+    );
+    writeTextFile(agentPath, text);
+    filesWritten.push(agentPath);
   }
 
   const alwaysRules = plugin.rules.filter(
