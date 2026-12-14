@@ -76,6 +76,10 @@ export interface ServeHubOptions {
   relayUrl?: string | undefined;
   relayToken?: string | undefined;
   passkeyStorePath?: string | undefined;
+  /** Automatically shut down the hub after this many ms of inactivity (0 or omitted disables). */
+  idleTimeoutMs?: number | undefined;
+  /** Automatically stop idle stdio backend child processes after this many ms of inactivity (0 or omitted disables). */
+  backendIdleTimeoutMs?: number | undefined;
   onShutdown?: (() => void) | undefined;
 }
 
@@ -93,6 +97,7 @@ class StdioMcpBackend {
   private stdoutBuffer = "";
   private nextId = 1;
   private readonly pending = new Map<number, PendingRpc>();
+  private lastUsedAt = Date.now();
 
   constructor(spec: StdioBackendSpec, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
     this.spec = spec;
@@ -170,6 +175,7 @@ class StdioMcpBackend {
   }
 
   async call(message: Record<string, unknown>): Promise<unknown> {
+    this.lastUsedAt = Date.now();
     const child = this.ensureProcess();
     const hasId = "id" in message && message.id !== undefined;
     if (!hasId) {
@@ -196,6 +202,16 @@ class StdioMcpBackend {
 
       child.stdin.write(`${JSON.stringify(forwarded)}\n`);
     });
+  }
+
+  reapIfIdle(nowMs: number, idleMs: number): boolean {
+    if (idleMs <= 0 || !this.child || this.pending.size > 0) return false;
+    if (nowMs - this.lastUsedAt < idleMs) return false;
+    log.info(`Scaling idle stdio backend "${this.spec.name}" to zero`, {
+      idleMs: nowMs - this.lastUsedAt,
+    });
+    this.close();
+    return true;
   }
 
   close(): void {
@@ -823,7 +839,29 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
     });
   };
 
+  const idleTimeoutMs =
+    options.idleTimeoutMs !== undefined && options.idleTimeoutMs > 0
+      ? options.idleTimeoutMs
+      : undefined;
+  const backendIdleTimeoutMs =
+    options.backendIdleTimeoutMs !== undefined && options.backendIdleTimeoutMs > 0
+      ? options.backendIdleTimeoutMs
+      : undefined;
+  let lastActivityAt = Date.now();
+  let inFlightRequests = 0;
+  let closing = false;
+  let idleSweepTimer: NodeJS.Timeout | undefined;
+  const touchActivity = (): void => {
+    lastActivityAt = Date.now();
+  };
+
   const closeAll = async (): Promise<void> => {
+    if (closing) return;
+    closing = true;
+    if (idleSweepTimer) {
+      clearInterval(idleSweepTimer);
+      idleSweepTimer = undefined;
+    }
     relayClient?.close();
     relayClient = undefined;
     eventBus.close();
@@ -840,8 +878,39 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
     }
     await new Promise<void>((resolveClose) => {
       server.close(() => resolveClose());
+      server.closeAllConnections();
     });
   };
+
+  const minIdleMs = Math.min(
+    idleTimeoutMs ?? Number.POSITIVE_INFINITY,
+    backendIdleTimeoutMs ?? Number.POSITIVE_INFINITY,
+  );
+  if (Number.isFinite(minIdleMs)) {
+    const sweepIntervalMs = Math.min(Math.max(50, Math.floor(minIdleMs / 4)), 30_000);
+    idleSweepTimer = setInterval(() => {
+      if (closing) return;
+      const now = Date.now();
+      if (backendIdleTimeoutMs) {
+        for (const backend of backends.values()) {
+          backend.reapIfIdle(now, backendIdleTimeoutMs);
+        }
+      }
+      if (
+        idleTimeoutMs &&
+        inFlightRequests === 0 &&
+        sseClients.size === 0 &&
+        eventBus.subscriberCount === 0 &&
+        !approvalBroker.hasPending() &&
+        now - lastActivityAt >= idleTimeoutMs
+      ) {
+        log.info(`Hub idle for ${now - lastActivityAt}ms; scaling to zero`);
+        options.onShutdown?.();
+        void closeAll();
+      }
+    }, sweepIntervalMs);
+    idleSweepTimer.unref?.();
+  }
 
   const server = createServer(async (req, res) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -917,6 +986,9 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
         pid: process.pid,
         port: req.socket.localPort,
         servers: [...handlers.keys()],
+        idleMs: Date.now() - lastActivityAt,
+        idleTimeoutMs: idleTimeoutMs ?? null,
+        backendIdleTimeoutMs: backendIdleTimeoutMs ?? null,
         events: {
           lastSeq: eventBus.lastSeq,
           subscribers: eventBus.subscriberCount,
@@ -924,6 +996,19 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
       });
       return;
     }
+
+    // Track real workload activity (excluding /health probes so monitoring never blocks scale-to-zero).
+    touchActivity();
+    inFlightRequests += 1;
+    let decremented = false;
+    const finishRequest = (): void => {
+      if (decremented) return;
+      decremented = true;
+      inFlightRequests = Math.max(0, inFlightRequests - 1);
+      touchActivity();
+    };
+    res.once("finish", finishRequest);
+    res.once("close", finishRequest);
 
     const webhookMatch = /^\/webhooks\/([a-z0-9_-]+)$/i.exec(path);
     if (webhookMatch) {
@@ -1297,6 +1382,8 @@ export async function runServeCli(options: {
   relayUrl?: string | undefined;
   relayToken?: string | undefined;
   webhookSecrets?: WebhookSecrets | undefined;
+  idleTimeoutMs?: number | undefined;
+  backendIdleTimeoutMs?: number | undefined;
 }): Promise<void> {
   const loaded = await loadServeHandlersAndBackends(options.configPath);
   const envPortRaw = loaded.portEnv ? process.env[loaded.portEnv]?.trim() : undefined;
@@ -1308,6 +1395,15 @@ export async function runServeCli(options: {
   const token = resolveOrCreateServeToken(options.tokenEnv, options.tokenFile ?? loaded.tokenFile);
   const relayUrl = options.relayUrl ?? process.env.LITEMCP_RELAY_URL?.trim() ?? undefined;
   const relayToken = options.relayToken ?? process.env.LITEMCP_RELAY_TOKEN?.trim() ?? undefined;
+  const parseEnvMs = (name: string): number | undefined => {
+    const raw = process.env[name]?.trim();
+    if (!raw) return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  };
+  const idleTimeoutMs = options.idleTimeoutMs ?? parseEnvMs("LITEMCP_IDLE_TIMEOUT_MS");
+  const backendIdleTimeoutMs =
+    options.backendIdleTimeoutMs ?? parseEnvMs("LITEMCP_BACKEND_IDLE_MS");
   const webhookSecrets: WebhookSecrets = {
     github: options.webhookSecrets?.github ?? process.env.LITEMCP_WEBHOOK_SECRET_GITHUB?.trim(),
     vercel: options.webhookSecrets?.vercel ?? process.env.LITEMCP_WEBHOOK_SECRET_VERCEL?.trim(),
@@ -1323,6 +1419,8 @@ export async function runServeCli(options: {
     relayUrl,
     relayToken,
     webhookSecrets,
+    idleTimeoutMs,
+    backendIdleTimeoutMs,
   });
 
   await new Promise<void>((resolveListen, rejectListen) => {
