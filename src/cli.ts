@@ -104,7 +104,7 @@ Usage:
   litemcp approve list [--json]
   litemcp approve revoke <id> [--json]
   litemcp approve request --tool <name> --summary <text> [--args-json <json>] [--scope <text>] [--price <text>] [--mode auto|passkey|native-os|typed] [--ttl-ms <ms>] [--json]
-  litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>]
+  litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>] [--idle-timeout-ms <ms>] [--backend-idle-ms <ms>]
   litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>]... [--json]
   litemcp hooks init [repo-dir] [--config <path>] [--harnesses a,b] [--force] [--json]
   litemcp hooks install [repo-dir] [--config <path>] [--harnesses a,b] [--bridge-self | --bridge-cmd <cmd>] [--dry-run] [--json]
@@ -529,6 +529,8 @@ async function runServeCommand(args: ParsedArgs): Promise<void> {
   const portRaw = stringFlag(args.flags, "port");
   const relayTokenEnv = stringFlag(args.flags, "relay-token-env");
   const relayToken = relayTokenEnv ? process.env[relayTokenEnv]?.trim() : undefined;
+  const idleRaw = stringFlag(args.flags, "idle-timeout-ms");
+  const backendIdleRaw = stringFlag(args.flags, "backend-idle-ms");
   await runServeCli({
     configPath,
     port: portRaw ? Number(portRaw) : undefined,
@@ -536,6 +538,8 @@ async function runServeCommand(args: ParsedArgs): Promise<void> {
     tokenFile: stringFlag(args.flags, "token-file"),
     relayUrl: stringFlag(args.flags, "relay"),
     relayToken,
+    idleTimeoutMs: idleRaw ? Number(idleRaw) : undefined,
+    backendIdleTimeoutMs: backendIdleRaw ? Number(backendIdleRaw) : undefined,
   });
 }
 

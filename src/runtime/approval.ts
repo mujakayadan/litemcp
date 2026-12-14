@@ -641,6 +641,14 @@ export class ApprovalBroker {
     return this.records.get(id);
   }
 
+  hasPending(): boolean {
+    this.prune();
+    for (const rec of this.records.values()) {
+      if (rec.receipt.status === "pending") return true;
+    }
+    return false;
+  }
+
   waitFor(id: string, waitMs: number): Promise<ApprovalReceipt | undefined> {
     const rec = this.get(id);
     if (!rec) return Promise.resolve(undefined);
