@@ -770,4 +770,89 @@ export async function buildHubHandlers(ctx: HubContext) {
     };
     expect(invokeJson.result.content[0]?.text).toBe("github:create_pull_request:feat: add router");
   });
+
+  it("scales idle stdio backends to zero and re-spawns transparently on next call", async () => {
+    const dir = makeTempDir("litemcp-backend-idle-");
+    const backendScript = join(dir, "pid-backend.mjs");
+    writeFileSync(
+      backendScript,
+      `import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined) {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { pid: process.pid } }) + "\\n");
+  }
+});
+`,
+      "utf8",
+    );
+
+    const hub = createServeHub({
+      token: "idle-backend-token",
+      port: 0,
+      backendIdleTimeoutMs: 120,
+      backends: [{ name: "pid-srv", command: process.execPath, args: [backendScript] }],
+    });
+    await new Promise<void>((resolve) => hub.server.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const addr = hub.server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const baseUrl = `http://127.0.0.1:${port}`;
+
+      const callPid = async (id: number): Promise<number> => {
+        const res = await fetch(`${baseUrl}/mcp/pid-srv`, {
+          method: "POST",
+          headers: { Authorization: "Bearer idle-backend-token" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method: "ping" }),
+        });
+        const json = (await res.json()) as { result: { pid: number } };
+        return json.result.pid;
+      };
+
+      const pid1 = await callPid(1);
+      const pid2 = await callPid(2);
+      expect(pid2).toBe(pid1);
+
+      await new Promise((r) => setTimeout(r, 260));
+      const pid3 = await callPid(3);
+      expect(pid3).not.toBe(pid1);
+    } finally {
+      await hub.close();
+    }
+  });
+
+  it("scales the hub itself to zero after idleTimeoutMs even when /health is polled", async () => {
+    let shutdownCalled = false;
+    let closedResolve!: () => void;
+    const closedPromise = new Promise<void>((r) => {
+      closedResolve = r;
+    });
+
+    const hub = createServeHub({
+      token: "idle-hub-token",
+      port: 0,
+      idleTimeoutMs: 180,
+      onShutdown: () => {
+        shutdownCalled = true;
+      },
+    });
+    hub.server.once("close", closedResolve);
+    await new Promise<void>((resolve) => hub.server.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const addr = hub.server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+
+      const healthRes = await fetch(`http://127.0.0.1:${port}/health`);
+      const health = (await healthRes.json()) as { idleTimeoutMs: number; idleMs: number };
+      expect(health.idleTimeoutMs).toBe(180);
+      expect(typeof health.idleMs).toBe("number");
+
+      await closedPromise;
+      expect(shutdownCalled).toBe(true);
+    } finally {
+      await hub.close();
+    }
+  });
 });
