@@ -856,3 +856,58 @@ rl.on("line", (line) => {
     }
   });
 });
+
+it("drains a timed-out child without replay or interrupting concurrent reads and recovers after exit", async () => {
+  const dir = makeTempDir("litemcp-drain-");
+  const script = join(dir, "backend.mjs");
+  writeFileSync(
+    script,
+    `import {createInterface} from "node:readline"
+ createInterface({input:process.stdin}).on("line",line=>{
+ const msg=JSON.parse(line)
+ if(msg.method==="hang")return
+ if(msg.method==="exit")process.exit(1)
+ setTimeout(()=>process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:msg.id,result:{pid:process.pid}})+"\\n"),msg.method==="slow"?450:0)
+ })`,
+  );
+  const token = crypto.randomUUID();
+  const hub = createServeHub({
+    token,
+    port: 0,
+    requestTimeoutMs: 650,
+    backends: ["one", "two"].map((name) => ({ name, command: process.execPath, args: [script] })),
+  });
+  await new Promise<void>((resolve) => hub.server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = hub.server.address();
+    if (!address || typeof address === "string") throw Error("Missing port");
+    async function call(method: string, route = "one") {
+      const res = await fetch(
+        `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/mcp/${route}`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
+        },
+      );
+      const body = await res.text();
+      return res.ok ? (JSON.parse(body) as { result?: { pid: number } }).result?.pid : undefined;
+    }
+    const original = await call("ping");
+    const sibling = await call("ping", "two");
+    expect(original).toBeTypeOf("number");
+    const stalled = call("hang");
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const slow = call("slow");
+    expect(await stalled).toBeUndefined();
+    expect(await call("ping", "two")).toBe(sibling);
+    expect(await slow).toBe(original);
+    const fresh = await call("ping");
+    expect(fresh).toBeTypeOf("number");
+    expect(fresh).not.toBe(original);
+    expect(await call("exit")).toBeUndefined();
+    expect(await call("ping")).toBeTypeOf("number");
+  } finally {
+    await hub.close();
+  }
+});
