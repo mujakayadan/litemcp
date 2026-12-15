@@ -146,7 +146,7 @@ Measured locally on Node.js 26 against the full 26-plugin [Tickit](https://githu
 - `litemcp mcp-proxy --url <http-url> [--token-env <ENV>] [--token-file <path>] [--header <K=V>] [--header-env <K=ENV>] [--autostart <cmd>] [--oauth] [--oauth-client-id <id>] [--oauth-scope <scope>] [--oauth-device]`: bridge stdio JSON-RPC to Streamable HTTP with OAuth 2.1 (PKCE, CIMD, Device Code) and lockfile-coordinated autostart.
 - `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>] [--idle-timeout-ms <ms>] [--backend-idle-ms <ms>]`: run the canonical loopback HTTP MCP hub, 2-tier MoE router, event bus, webhook receiver, WebAuthn approval broker, and serverless idle scale-to-zero.
 - `litemcp approve <enroll|list|revoke|request> [options]`: enroll and manage cross-platform WebAuthn passkeys (Windows Hello, Touch ID, PIN, FIDO2 keys) and request cryptographically action-bound human approvals (`--mode auto|passkey|native-os|typed`).
-- `litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>] [--json]`: verify Node.js version, compiled bundles, dispatcher targets, tokens, and `/health`.
+- `litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>] [--probe-tool <route/tool>] [--token-env <name>] [--json]` checks Node.js, compiled bundles, dispatcher targets, tokens and `/health`. The optional tool probe requires authenticated discovery on the local hub. See the [runbook](docs/runbook.md).
 - `litemcp hooks <init|install|uninstall|list|test>`: manage repository-level guardrails in `litemcp.hooks.json`.
 - `litemcp add|remove|install|graph|audit|publish-index|route`: sparse plugin registry, DAG lockfile resolver, and MoE routing CLI.
 

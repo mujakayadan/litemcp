@@ -98,3 +98,9 @@ On complete workstation loss or clean machine setup:
 - **Weekly dependency and toolchain review:** Inspect `biome`, `typescript`, `vitest`, and `@types/node` updates in pinned `package.json`; apply via reviewed PRs passing `ci.yml`.
 - **Periodic token hygiene:** Audit file permissions (`0600`) on `~/.litemcp/oauth-cache.json` and local token files using `litemcp doctor`.
 - **Architecture drift check:** Run `architecture_check` and `mermaid_preview` before merging changes that add CLI subcommands, runtime transport modes, or adapters.
+
+## Worker readiness and recovery
+
+Run `litemcp doctor --probe-tool control/control_status --json` inside the worker environment. The request uses authenticated tools/list at the fixed loopback hub on port 47821 and refuses redirects. Set `--token-env NAME` to use a credential variable other than OPS_MCP_TOKEN. Missing credentials, absent tools and malformed responses fail the check. Verify the intended read separately through the selected provider. Repository-only work needs no provider probe.
+
+A timed-out stdio call fails once. Its backend drains outstanding calls, rejects new calls while draining and starts a new child on the next request after drain. Other backends remain active. The hub does not replay requests. Recheck scope and permissions before retrying an idempotent read. Reconcile ambiguous writes manually.
