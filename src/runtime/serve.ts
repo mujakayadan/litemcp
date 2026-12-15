@@ -94,6 +94,7 @@ class StdioMcpBackend {
   private readonly spec: StdioBackendSpec;
   private readonly timeoutMs: number;
   private child: ChildProcessWithoutNullStreams | undefined;
+  private draining = false;
   private stdoutBuffer = "";
   private nextId = 1;
   private readonly pending = new Map<number, PendingRpc>();
@@ -105,6 +106,7 @@ class StdioMcpBackend {
   }
 
   private ensureProcess(): ChildProcessWithoutNullStreams {
+    if (this.draining) throw new Error(`Backend "${this.spec.name}" is draining after timeout`);
     if (this.child && !this.child.killed && this.child.exitCode === null) {
       return this.child;
     }
@@ -119,6 +121,7 @@ class StdioMcpBackend {
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
+      if (this.child !== child) return;
       this.stdoutBuffer += chunk;
       let idx = this.stdoutBuffer.indexOf("\n");
       while (idx !== -1) {
@@ -136,6 +139,8 @@ class StdioMcpBackend {
     });
 
     const failPending = (reason: string): void => {
+      if (this.child !== child) return;
+      this.draining = false;
       for (const [id, entry] of this.pending) {
         clearTimeout(entry.timer);
         entry.reject(new Error(reason));
@@ -145,6 +150,9 @@ class StdioMcpBackend {
       if (this.child === child) this.child = undefined;
     };
 
+    child.stdin.on("error", () => {
+      if (this.child === child) this.close();
+    });
     child.on("error", (err) => {
       failPending(`Backend "${this.spec.name}" error: ${err.message}`);
     });
@@ -172,6 +180,7 @@ class StdioMcpBackend {
     clearTimeout(entry.timer);
     this.pending.delete(numericId);
     entry.resolve({ ...msg, id: entry.originalId });
+    if (this.draining && this.pending.size === 0) this.close();
   }
 
   async call(message: Record<string, unknown>): Promise<unknown> {
@@ -189,7 +198,9 @@ class StdioMcpBackend {
 
     return new Promise((resolvePromise, rejectPromise) => {
       const timer = setTimeout(() => {
-        this.pending.delete(internalId);
+        if (!this.pending.delete(internalId)) return;
+        this.draining = true;
+        if (this.pending.size === 0) this.close();
         rejectPromise(new Error(`Backend "${this.spec.name}" timed out after ${this.timeoutMs}ms`));
       }, this.timeoutMs);
 
@@ -215,6 +226,8 @@ class StdioMcpBackend {
   }
 
   close(): void {
+    this.draining = false;
+    this.stdoutBuffer = "";
     for (const [id, entry] of this.pending) {
       clearTimeout(entry.timer);
       entry.reject(new Error(`Backend "${this.spec.name}" shutting down`));

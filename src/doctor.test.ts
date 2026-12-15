@@ -351,3 +351,30 @@ describe("litemcp doctor", () => {
     expect(report.checks.some((c) => c.id === "auth:API_KEY" && c.status === "pass")).toBe(true);
   });
 });
+
+it("requires a validated route, credential and exact authenticated discovery without echoing responses", async () => {
+  const token = crypto.randomUUID();
+  const probeTool = "control/control_status";
+  const env = { OPS_MCP_TOKEN: token };
+  let calls = 0;
+  const fetchImpl: typeof fetch = async (url, options) => {
+    calls++;
+    expect(String(url)).toBe("http://127.0.0.1:47821/mcp/control");
+    expect(options?.redirect).toBe("error");
+    expect(JSON.parse(String(options?.body)).method).toBe("tools/list");
+    expect(new Headers(options?.headers).get("Authorization")).toBe(`Bearer ${token}`);
+    return Response.json({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { tools: [{ name: "control_status", description: token }] },
+    });
+  };
+  for (const invalid of ["../other", "a/b/c", "https://example.com/a"])
+    expect((await runDoctor({ probeTool: invalid, env, fetchImpl })).ok).toBe(false);
+  expect((await runDoctor({ probeTool, env: {}, fetchImpl })).ok).toBe(false);
+  expect(calls).toBe(0);
+  const ok = await runDoctor({ probeTool, env, fetchImpl });
+  expect(ok.ok).toBe(true);
+  expect(JSON.stringify(ok)).not.toContain(token);
+  expect((await runDoctor({ probeTool: "control/other", env, fetchImpl })).ok).toBe(false);
+});

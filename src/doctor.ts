@@ -25,6 +25,8 @@ export interface DoctorReport {
 }
 
 export interface DoctorOptions {
+  probeTool?: string | undefined;
+  tokenEnv?: string | undefined;
   dir?: string | undefined;
   probeUrls?: string[] | undefined;
   env?: Record<string, string | undefined> | undefined;
@@ -558,6 +560,10 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     }),
   );
   checks.push(...probeChecks);
+  if (options.probeTool !== undefined)
+    checks.push(
+      await discoverTool(options.probeTool, env[options.tokenEnv ?? "OPS_MCP_TOKEN"], fetchImpl),
+    );
 
   let pass = 0;
   let warn = 0;
@@ -573,4 +579,63 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     counts: { pass, warn, fail },
     checks,
   };
+}
+
+async function discoverTool(
+  value: string,
+  token: string | undefined,
+  request: typeof fetch,
+): Promise<DoctorCheck> {
+  const failure = (message: string): DoctorCheck => ({
+    id: "probe:tool",
+    status: "fail",
+    message,
+    remediation: "Verify the local hub, token environment and required read tool in this worker.",
+  });
+  const match = /^([A-Za-z0-9_-][A-Za-z0-9._-]{0,100})\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,150})$/.exec(
+    value,
+  );
+  if (!match) return failure("Expected route/tool.");
+  if (!token?.trim()) return failure("Missing hub credential.");
+  const [, route, tool] = match;
+  try {
+    const res = await request(`http://127.0.0.1:47821/mcp/${route}`, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return failure(`Hub returned HTTP ${res.status}.`);
+    }
+    const msg = (await res.json()) as {
+      jsonrpc?: unknown;
+      id?: unknown;
+      error?: unknown;
+      result?: { tools?: unknown };
+    } | null;
+    if (
+      msg?.jsonrpc !== "2.0" ||
+      msg.id !== 1 ||
+      msg.error ||
+      !Array.isArray(msg.result?.tools) ||
+      !msg.result.tools.some(
+        (t: unknown) => t && typeof t === "object" && "name" in t && t.name === tool,
+      )
+    )
+      return failure("Required tool absent or invalid reply.");
+    return {
+      id: "probe:tool",
+      status: "pass",
+      message: `Discovered ${value} through authenticated tools/list. Invocation untested.`,
+    };
+  } catch {
+    return failure("Discovery unavailable or malformed.");
+  }
 }

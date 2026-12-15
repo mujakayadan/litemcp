@@ -105,7 +105,7 @@ Usage:
   litemcp approve revoke <id> [--json]
   litemcp approve request --tool <name> --summary <text> [--args-json <json>] [--scope <text>] [--price <text>] [--mode auto|passkey|native-os|typed] [--ttl-ms <ms>] [--json]
   litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>] [--idle-timeout-ms <ms>] [--backend-idle-ms <ms>]
-  litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>]... [--json]
+  litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>]... [--probe-tool <route/tool>] [--token-env <name>] [--json]
   litemcp hooks init [repo-dir] [--config <path>] [--harnesses a,b] [--force] [--json]
   litemcp hooks install [repo-dir] [--config <path>] [--harnesses a,b] [--bridge-self | --bridge-cmd <cmd>] [--dry-run] [--json]
   litemcp hooks uninstall [repo-dir] [--harnesses a,b] [--dry-run] [--json]
@@ -546,7 +546,14 @@ async function runServeCommand(args: ParsedArgs): Promise<void> {
 async function runDoctorCommand(args: ParsedArgs): Promise<void> {
   const dir = stringFlag(args.flags, "dir");
   const probeUrls = multiFlag(args.multiFlags, "probe-url");
-  const report = await runDoctor({ dir, probeUrls });
+  const probeTool = stringFlag(args.flags, "probe-tool");
+  if (args.flags.has("probe-tool") && !probeTool) throw Error("--probe-tool requires route/tool");
+  const report = await runDoctor({
+    dir,
+    probeUrls,
+    probeTool,
+    tokenEnv: stringFlag(args.flags, "token-env"),
+  });
 
   if (args.flags.get("json") === true) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
