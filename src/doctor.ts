@@ -5,7 +5,12 @@ import type { DispatchManifest } from "./runtime/dispatch.ts";
 import { expandHomePath } from "./runtime/proxy.ts";
 
 export type DoctorStatus = "pass" | "warn" | "fail";
-export type CompiledPluginLayout = "antigravity" | "cursor" | "codex";
+export type CompiledPluginLayout =
+  | "antigravity"
+  | "cursor"
+  | "codex"
+  | "claude-code"
+  | "gemini-cli";
 
 export interface DoctorCheck {
   id: string;
@@ -112,6 +117,8 @@ function isLoopbackOrigin(rawUrl: string): string | undefined {
 }
 
 function detectCompiledLayout(pluginDir: string): CompiledPluginLayout | undefined {
+  const hasClaudeManifest = existsSync(join(pluginDir, ".claude-plugin", "plugin.json"));
+  const hasGeminiManifest = existsSync(join(pluginDir, "gemini-extension.json"));
   const hasCodexManifest = existsSync(join(pluginDir, ".codex-plugin", "plugin.json"));
   const hasCursorManifest = existsSync(join(pluginDir, ".cursor-plugin", "plugin.json"));
   const hasCursorFiles =
@@ -123,6 +130,8 @@ function detectCompiledLayout(pluginDir: string): CompiledPluginLayout | undefin
     existsSync(join(pluginDir, "mcp_config.json")) ||
     existsSync(join(pluginDir, "hooks.json"));
 
+  if (hasClaudeManifest) return "claude-code";
+  if (hasGeminiManifest) return "gemini-cli";
   if (hasCodexManifest) return "codex";
   if (hasCursorManifest) return "cursor";
   if (hasAntigravityFiles) return "antigravity";
@@ -160,7 +169,13 @@ function inspectMcpConfigFile(
   tokenRequirements: Map<string, TokenRequirement>,
 ): void {
   const fileLabel =
-    layout === "cursor" ? "mcp.json" : layout === "codex" ? ".mcp.json" : "mcp_config.json";
+    layout === "cursor"
+      ? "mcp.json"
+      : layout === "codex" || layout === "claude-code"
+        ? ".mcp.json"
+        : layout === "gemini-cli"
+          ? "gemini-extension.json"
+          : "mcp_config.json";
   try {
     const doc = readJsonStrict(mcpPath);
     const servers = doc.mcpServers;
@@ -241,13 +256,21 @@ function inspectCompiledPlugin(
       ? join(target.dir, ".cursor-plugin", "plugin.json")
       : target.layout === "codex"
         ? join(target.dir, ".codex-plugin", "plugin.json")
-        : join(target.dir, "plugin.json");
+        : target.layout === "claude-code"
+          ? join(target.dir, ".claude-plugin", "plugin.json")
+          : target.layout === "gemini-cli"
+            ? join(target.dir, "gemini-extension.json")
+            : join(target.dir, "plugin.json");
   const manifestLabel =
     target.layout === "cursor"
       ? ".cursor-plugin/plugin.json"
       : target.layout === "codex"
         ? ".codex-plugin/plugin.json"
-        : "plugin.json";
+        : target.layout === "claude-code"
+          ? ".claude-plugin/plugin.json"
+          : target.layout === "gemini-cli"
+            ? "gemini-extension.json"
+            : "plugin.json";
 
   if (existsSync(manifestPath)) {
     try {
@@ -261,18 +284,21 @@ function inspectCompiledPlugin(
     }
   }
 
-  const hooksPath =
-    target.layout === "cursor" || target.layout === "codex"
-      ? join(target.dir, "hooks", "hooks.json")
-      : join(target.dir, "hooks.json");
-  const hooksLabel =
-    target.layout === "cursor" || target.layout === "codex" ? "hooks/hooks.json" : "hooks.json";
+  const hasNestedHooks =
+    target.layout === "cursor" ||
+    target.layout === "codex" ||
+    target.layout === "claude-code" ||
+    target.layout === "gemini-cli";
+  const hooksPath = hasNestedHooks
+    ? join(target.dir, "hooks", "hooks.json")
+    : join(target.dir, "hooks.json");
+  const hooksLabel = hasNestedHooks ? "hooks/hooks.json" : "hooks.json";
 
   if (existsSync(hooksPath)) {
     try {
       const hooksDoc = readJsonStrict(hooksPath);
       if (
-        (target.layout === "cursor" || target.layout === "codex") &&
+        hasNestedHooks &&
         hooksDoc.hooks !== undefined &&
         (!hooksDoc.hooks || typeof hooksDoc.hooks !== "object" || Array.isArray(hooksDoc.hooks))
       ) {
@@ -290,9 +316,11 @@ function inspectCompiledPlugin(
   const mcpPath =
     target.layout === "cursor"
       ? join(target.dir, "mcp.json")
-      : target.layout === "codex"
+      : target.layout === "codex" || target.layout === "claude-code"
         ? join(target.dir, ".mcp.json")
-        : join(target.dir, "mcp_config.json");
+        : target.layout === "gemini-cli"
+          ? join(target.dir, "gemini-extension.json")
+          : join(target.dir, "mcp_config.json");
   if (existsSync(mcpPath)) {
     inspectMcpConfigFile(
       mcpPath,
@@ -458,21 +486,29 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         }
       }
 
-      let antigravityCount = 0;
-      let cursorCount = 0;
-      let codexCount = 0;
+      const layoutCounts: Record<CompiledPluginLayout, number> = {
+        antigravity: 0,
+        cursor: 0,
+        codex: 0,
+        "claude-code": 0,
+        "gemini-cli": 0,
+      };
       for (const target of targets) {
-        if (target.layout === "antigravity") antigravityCount += 1;
-        else if (target.layout === "cursor") cursorCount += 1;
-        else codexCount += 1;
+        layoutCounts[target.layout] += 1;
         inspectCompiledPlugin(target, checks, variablePlugins, discoveredProbes, tokenRequirements);
       }
 
       const pluginCount = targets.length;
       const layoutSummary: string[] = [];
-      if (antigravityCount > 0) layoutSummary.push(`${antigravityCount} antigravity`);
-      if (cursorCount > 0) layoutSummary.push(`${cursorCount} cursor`);
-      if (codexCount > 0) layoutSummary.push(`${codexCount} codex`);
+      for (const layout of [
+        "antigravity",
+        "cursor",
+        "codex",
+        "claude-code",
+        "gemini-cli",
+      ] as const) {
+        if (layoutCounts[layout] > 0) layoutSummary.push(`${layoutCounts[layout]} ${layout}`);
+      }
 
       checks.push({
         id: "bundles:plugins",
@@ -495,7 +531,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           remediation:
             "Recompile with --stdio-env-proxy (and optional --token-file) to eliminate manual variable entry.",
         });
-      } else if (antigravityCount > 0) {
+      } else if (layoutCounts.antigravity > 0) {
         checks.push({
           id: "antigravity:variables",
           status: "pass",
