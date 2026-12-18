@@ -251,7 +251,9 @@ describe("canonical .litemcp adapter", () => {
     const alphaMcp = JSON.parse(readFileSync(join(outDir, "alpha", "mcp_config.json"), "utf8"));
     expect(alphaMcp.mcpServers["ops-read"].variables).toBeUndefined();
     expect(alphaMcp.mcpServers["ops-read"].args).toContain("mcp-proxy");
-    expect(alphaMcp.mcpServers["ops-write"].args[0]).toBe(join(alphaDir, "lib", "run-mcp.mjs"));
+    expect(alphaMcp.mcpServers["ops-write"].args[0]).toBe(
+      join(outDir, "alpha", "lib", "run-mcp.mjs"),
+    );
   });
 
   it("reads canonical plugin metadata, placeholders, hooks, rules, skills, and agents", () => {

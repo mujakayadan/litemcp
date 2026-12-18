@@ -201,8 +201,7 @@ export function compileSuite(
       : options;
 
   const outDir = resolve(effectiveOptions.outDir);
-  const runtimeMode =
-    effectiveOptions.runtime ?? (effectiveOptions.target === "antigravity" ? "reference" : "copy");
+  const runtimeMode = effectiveOptions.runtime ?? "copy";
   const useMultiplex =
     (effectiveOptions.target === "antigravity" || effectiveOptions.target === "cursor") &&
     effectiveOptions.multiplex === true;

@@ -378,3 +378,29 @@ it("requires a validated route, credential and exact authenticated discovery wit
   expect(JSON.stringify(ok)).not.toContain(token);
   expect((await runDoctor({ probeTool: "control/other", env, fetchImpl })).ok).toBe(false);
 });
+
+it("classifies claude-code and gemini-cli compiled bundles accurately instead of cursor", async () => {
+  const dir = makeTempDir("litemcp-doc-layouts-");
+  mkdirSync(join(dir, "cc-plugin", ".claude-plugin"), { recursive: true });
+  mkdirSync(join(dir, "cc-plugin", "hooks"), { recursive: true });
+  writeFileSync(
+    join(dir, "cc-plugin", ".claude-plugin", "plugin.json"),
+    JSON.stringify({ name: "cc-plugin", version: "1.0.0" }),
+  );
+  writeFileSync(join(dir, "cc-plugin", ".mcp.json"), JSON.stringify({ mcpServers: {} }));
+  writeFileSync(join(dir, "cc-plugin", "hooks", "hooks.json"), JSON.stringify({ hooks: {} }));
+
+  mkdirSync(join(dir, "gem-ext", "hooks"), { recursive: true });
+  writeFileSync(
+    join(dir, "gem-ext", "gemini-extension.json"),
+    JSON.stringify({ name: "gem-ext", version: "1.0.0", mcpServers: {} }),
+  );
+  writeFileSync(join(dir, "gem-ext", "hooks", "hooks.json"), JSON.stringify({ hooks: {} }));
+
+  const report = await runDoctor({ dir, env: {} });
+  expect(report.ok).toBe(true);
+  const summary = report.checks.find((c) => c.id === "bundles:plugins")?.message ?? "";
+  expect(summary).toContain("1 claude-code");
+  expect(summary).toContain("1 gemini-cli");
+  expect(summary).not.toContain("cursor");
+});
