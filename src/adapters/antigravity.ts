@@ -577,7 +577,7 @@ export function compileToAntigravity(
   options: CompileOptions,
 ): CompileResult {
   const outDir = resolve(options.outDir);
-  const runtimeMode = options.runtime ?? "reference";
+  const runtimeMode = options.runtime ?? "copy";
   const runtimeRoot = runtimeMode === "copy" ? outDir : plugin.sourceDir;
   const filesWritten: string[] = [];
   const warnings: DiagnosticWarning[] = [];
