@@ -1,11 +1,14 @@
 import type { McpPermissionTier } from "../registry/types.ts";
 
-export type DecisionProviderId = "lexical" | "clef" | "jev" | "gemini-decision";
+export type DecisionProviderId = "lexical" | "clef" | "jev" | "gemini-decision" | "openai-orch";
+
+export type SkillMode = "full" | "routed" | "lora-hybrid";
 
 export interface ExpertToolInfo {
   name: string;
   description?: string | undefined;
   inputSchema?: Record<string, unknown> | undefined;
+  tier?: McpPermissionTier | undefined;
 }
 
 export interface McpExpert {
@@ -42,6 +45,8 @@ export interface RouteRequest {
   includeWrite?: boolean | undefined;
   includePrivileged?: boolean | undefined;
   activeExperts?: string[] | undefined;
+  skillMode?: SkillMode | undefined;
+  adapterHint?: string | undefined;
 }
 
 export interface ActivatedTool {
@@ -71,4 +76,8 @@ export interface RouteDecision {
   activatedExperts: ActivatedExpert[];
   policyFlags: RoutePolicyFlags;
   monotonicExperts: string[];
+  skillMode: SkillMode;
+  includeSkillDocs: boolean;
+  compactSchemasOnly: boolean;
+  adapterHint?: string | undefined;
 }

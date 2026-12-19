@@ -8,6 +8,8 @@ import type {
 const DEFAULT_JEV_BASE_URL = "https://api.jev.ai/v1/decisions";
 const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 const DEFAULT_GEMINI_MODEL = "gemini-decision-1";
+const DEFAULT_OPENAI_ORCH_MODEL = "gpt-4o-mini";
+const DEFAULT_OPENAI_ORCH_TIMEOUT_MS = 5_000;
 
 const STOP_WORDS = new Set([
   "a",
@@ -689,11 +691,178 @@ export function createGeminiDecisionProvider(
   };
 }
 
+export interface OpenAiOrchDecisionProviderOptions {
+  baseUrl: string;
+  model?: string | undefined;
+  apiKey?: string | undefined;
+  timeoutMs?: number | undefined;
+  fallbackToLexical?: boolean | undefined;
+}
+
+function normalizeOpenAiCompletionsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (trimmed.endsWith("/chat/completions")) {
+    return trimmed;
+  }
+  if (trimmed.endsWith("/v1")) {
+    return `${trimmed}/chat/completions`;
+  }
+  return `${trimmed}/v1/chat/completions`;
+}
+
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return fenced?.[1]?.trim() ?? trimmed;
+}
+
+function extractChatCompletionText(payload: unknown): string {
+  const root = asRecord(payload);
+  if (!root || !Array.isArray(root.choices) || root.choices.length === 0) {
+    throw new Error("OpenAI-orch returned no choices in chat completion response");
+  }
+  const firstChoice = asRecord(root.choices[0]);
+  const message = asRecord(firstChoice?.message);
+  const content = message?.content;
+  if (typeof content === "string") {
+    return content;
+  }
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const part of content) {
+      const rec = asRecord(part);
+      if (rec?.type === "text" && typeof rec.text === "string") {
+        parts.push(rec.text);
+      }
+    }
+    if (parts.length > 0) {
+      return parts.join("");
+    }
+  }
+  throw new Error("OpenAI-orch returned no assistant message content");
+}
+
+function parseOpenAiOrchContent(
+  rawContent: string,
+  questions: DecisionQuestion[],
+): DecisionScore[] {
+  const cleaned = stripJsonCodeFences(rawContent);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    throw new Error("OpenAI-orch returned invalid JSON content");
+  }
+  const root = asRecord(parsed);
+  if (!root) {
+    throw new Error("OpenAI-orch returned a non-object JSON payload");
+  }
+
+  if (root.decisions !== undefined || root.results !== undefined || root.scores !== undefined) {
+    return parseRemoteDecisionResponse(root, questions, "OpenAI-orch");
+  }
+
+  const questionIds = new Set(questions.map((q) => q.id));
+  const scoreMap = new Map<string, DecisionScore>();
+  for (const [id, entry] of Object.entries(root)) {
+    if (!questionIds.has(id)) continue;
+    const score = parseEntryScore(id, entry);
+    if (score) scoreMap.set(id, score);
+  }
+
+  if (questions.length > 0 && scoreMap.size === 0) {
+    throw new Error("OpenAI-orch JSON response contained no recognizable decision scores");
+  }
+
+  return questions.map((q) => scoreMap.get(q.id) ?? { id: q.id, probability: 0 });
+}
+
+function buildOpenAiOrchUserPrompt(input: string, questions: DecisionQuestion[]): string {
+  const compactQuestions = questions.map((q) => ({
+    id: q.id,
+    type: q.type,
+    instructions: q.instructions,
+    ...(q.options ? { options: q.options } : {}),
+  }));
+  return JSON.stringify({ query: input, questions: compactQuestions });
+}
+
+const OPENAI_ORCH_SYSTEM_PROMPT =
+  'You are a fast routing classifier. Score each question ID for the user query with a probability in [0.0, 1.0] (and "choice" for choice questions). Respond with JSON only: {"decisions":{"<id>":{"probability":0.0}}}';
+
+/** Create an OpenAI-compatible orchestration-LM decision provider over `/v1/chat/completions`. */
+export function createOpenAiOrchDecisionProvider(
+  opts: OpenAiOrchDecisionProviderOptions,
+): DecisionProvider {
+  const rawBaseUrl = opts.baseUrl.trim();
+  if (!rawBaseUrl) {
+    throw new Error("OpenAI-orch decision provider requires a non-empty baseUrl");
+  }
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_OPENAI_ORCH_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error("OpenAI-orch decision provider requires a positive timeoutMs");
+  }
+  const endpoint = normalizeOpenAiCompletionsUrl(rawBaseUrl);
+  const model = opts.model?.trim() || DEFAULT_OPENAI_ORCH_MODEL;
+  const apiKey = opts.apiKey?.trim() || undefined;
+  const fallbackProvider = opts.fallbackToLexical ? createLexicalDecisionProvider() : undefined;
+
+  return {
+    id: "openai-orch",
+    async evaluate(input: string, questions: DecisionQuestion[]): Promise<DecisionScore[]> {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const headers: Record<string, string> = {
+          "content-type": "application/json",
+        };
+        if (apiKey) {
+          headers.authorization = `Bearer ${apiKey}`;
+        }
+
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            model,
+            temperature: 0,
+            max_tokens: 512,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: OPENAI_ORCH_SYSTEM_PROMPT },
+              { role: "user", content: buildOpenAiOrchUserPrompt(input, questions) },
+            ],
+          }),
+        });
+        if (!response.ok) {
+          throw new Error(`OpenAI-orch decision request failed with HTTP ${response.status}`);
+        }
+        const json: unknown = await response.json();
+        const content = extractChatCompletionText(json);
+        return parseOpenAiOrchContent(content, questions);
+      } catch (err) {
+        if (fallbackProvider) {
+          return fallbackProvider.evaluate(input, questions);
+        }
+        if (err instanceof Error && err.name === "AbortError") {
+          throw new Error(`OpenAI-orch decision request timed out after ${timeoutMs}ms`);
+        }
+        throw err instanceof Error ? err : new Error(String(err));
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
 export interface ResolveDecisionProviderOptions {
   provider?: DecisionProviderId | undefined;
   apiKey?: string | undefined;
   baseUrl?: string | undefined;
   model?: string | undefined;
+  timeoutMs?: number | undefined;
+  fallbackToLexical?: boolean | undefined;
 }
 
 /** Resolve a DecisionProvider by ID, defaulting to the local zero-network lexical provider. */
@@ -745,6 +914,33 @@ export function resolveDecisionProvider(opts?: ResolveDecisionProviderOptions): 
         apiKey,
         baseUrl,
         model: opts?.model,
+      });
+    }
+    case "openai-orch": {
+      const baseUrl =
+        opts?.baseUrl?.trim() ||
+        process.env.OPENAI_ORCH_BASE_URL?.trim() ||
+        process.env.LITEMCP_OPENAI_ORCH_URL?.trim() ||
+        process.env.OPENAI_BASE_URL?.trim();
+      if (!baseUrl) {
+        throw new Error(
+          'Decision provider "openai-orch" requires baseUrl (or OPENAI_ORCH_BASE_URL environment variable)',
+        );
+      }
+      const apiKey =
+        opts?.apiKey?.trim() ||
+        process.env.OPENAI_ORCH_API_KEY?.trim() ||
+        process.env.OPENAI_API_KEY?.trim();
+      const model =
+        opts?.model?.trim() ||
+        process.env.OPENAI_ORCH_MODEL?.trim() ||
+        process.env.LITEMCP_OPENAI_ORCH_MODEL?.trim();
+      return createOpenAiOrchDecisionProvider({
+        baseUrl,
+        apiKey,
+        model,
+        timeoutMs: opts?.timeoutMs,
+        fallbackToLexical: opts?.fallbackToLexical,
       });
     }
     default: {

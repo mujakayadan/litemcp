@@ -84,8 +84,8 @@ litemcp hooks test . --event beforeShell --command "git commit --no-verify -m te
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>5. 2-Tier MoE Decision Router</h3>
-      <p>Expose a fixed 3-tool MCP endpoint (<code>/mcp/_router</code>) and <code>POST /route</code> API so agents discover and load only the exact tool schemas they need, preserving prompt KV cache and slashing tool-schema bloat by up to 97.8%.</p>
+      <h3>5. 2-Tier MoE Decision Router &amp; Hybrid Split Harness</h3>
+      <p>Expose a fixed 3-tool MCP endpoint (<code>/mcp/_router</code>) and <code>POST /route</code> API with pluggable decision providers (<code>lexical</code>, <code>clef</code>, <code>jev</code>, <code>gemini-decision</code>, <code>openai-orch</code>). Supports <code>skillMode: "lora-hybrid"</code> with <code>adapterHint</code> to omit prose <code>SKILL.md</code> docs while keeping compact, tier-gated tool schemas.</p>
     </td>
     <td width="50%" valign="top">
       <h3>6. Centralized OAuth 2.1, Events &amp; Registry</h3>
@@ -144,11 +144,11 @@ Measured locally on Node.js 26 against the full 26-plugin [Tickit](https://githu
 - `litemcp hook --from <harness> --to <harness> [--event <event>] [--plugin-root <dir>] [--mcp-servers a,b] [--match-command <regex> | --match-command-b64 <b64>] [--fail-closed] (-- <command...> | --cmd-b64 <b64>)`: bridge one hook call across harnesses.
 - `litemcp dispatch --manifest <path> [--event <event>] [--concurrency <n>]`: run all matching hook targets from a multiplexed manifest in one process.
 - `litemcp mcp-proxy --url <http-url> [--token-env <ENV>] [--token-file <path>] [--header <K=V>] [--header-env <K=ENV>] [--autostart <cmd>] [--oauth] [--oauth-client-id <id>] [--oauth-scope <scope>] [--oauth-device]`: bridge stdio JSON-RPC to Streamable HTTP with OAuth 2.1 (PKCE, CIMD, Device Code) and lockfile-coordinated autostart.
-- `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>] [--idle-timeout-ms <ms>] [--backend-idle-ms <ms>]`: run the canonical loopback HTTP MCP hub, 2-tier MoE router, event bus, webhook receiver, WebAuthn approval broker, and serverless idle scale-to-zero.
+- `litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--provider lexical|clef|jev|gemini-decision|openai-orch] [--base-url <url>] [--model <name>] [--skill-mode full|routed|lora-hybrid] [--adapter-hint <name>] [--relay <wss-url>] [--relay-token-env <ENV>] [--idle-timeout-ms <ms>] [--backend-idle-ms <ms>]`: run the canonical loopback HTTP MCP hub, 2-tier MoE router (including `lora-hybrid` split-harness mode), event bus, webhook receiver, WebAuthn approval broker, and serverless idle scale-to-zero.
 - `litemcp approve <enroll|list|revoke|request> [options]`: enroll and manage cross-platform WebAuthn passkeys (Windows Hello, Touch ID, PIN, FIDO2 keys) and request cryptographically action-bound human approvals (`--mode auto|passkey|native-os|typed`).
 - `litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>] [--probe-tool <route/tool>] [--token-env <name>] [--json]` checks Node.js, compiled bundles, dispatcher targets, tokens and `/health`. The optional tool probe requires authenticated discovery on the local hub. See the [runbook](docs/runbook.md).
 - `litemcp hooks <init|install|uninstall|list|test>`: manage repository-level guardrails in `litemcp.hooks.json`.
-- `litemcp add|remove|install|graph|audit|publish-index|route`: sparse plugin registry, DAG lockfile resolver, and MoE routing CLI.
+- `litemcp add|remove|install|graph|audit|publish-index|route`: sparse plugin registry, DAG lockfile resolver, and MoE routing CLI (`litemcp route <query> --source <suite-or-index> [--provider lexical|clef|jev|gemini-decision|openai-orch] [--skill-mode full|routed|lora-hybrid] [--adapter-hint <name>]`).
 
 </details>
 

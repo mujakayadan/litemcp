@@ -14,6 +14,7 @@ import {
   createGeminiDecisionProvider,
   createJevDecisionProvider,
   createLexicalDecisionProvider,
+  createOpenAiOrchDecisionProvider,
   resolveDecisionProvider,
 } from "./providers.ts";
 import type { DecisionProvider, DecisionQuestion, McpExpert, RouteDecision } from "./types.ts";
@@ -376,6 +377,316 @@ describe("remote decision providers (mocked fetch)", () => {
     expect(() => resolveDecisionProvider({ provider: "gemini-decision", apiKey: "" })).toThrow(
       /gemini-decision/i,
     );
+    expect(() => resolveDecisionProvider({ provider: "openai-orch", baseUrl: "" })).toThrow(
+      /openai-orch/i,
+    );
+    expect(
+      resolveDecisionProvider({
+        provider: "openai-orch",
+        baseUrl: "http://127.0.0.1:8000/v1",
+        model: "qwen2.5-1.5b-orch",
+      }).id,
+    ).toBe("openai-orch");
+  });
+
+  it("calls openai-orch /v1/chat/completions, parses JSON & fenced JSON, and supports optional apiKey", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    decisions: {
+                      "expert:ops-github": { probability: 0.94 },
+                      "expert:ops-vercel": { probability: 0.1 },
+                      __policy_write: { probability: 0.12 },
+                      __policy_privileged: { probability: 0.02 },
+                    },
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    '```json\n{"tool:ops-github:list_pull_requests": 0.96, "tool:ops-github:merge_pull_request": 0.08}\n```',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const orch = createOpenAiOrchDecisionProvider({
+      baseUrl: "http://127.0.0.1:8000/v1",
+      model: "orch-router-1.5b",
+      timeoutMs: 2500,
+    });
+
+    const decision = await routeQuery(
+      SAMPLE_EXPERTS.slice(0, 2),
+      { query: "List open GitHub pull requests", topKExperts: 2, topKTools: 1 },
+      orch,
+    );
+
+    expect(decision.provider).toBe("openai-orch");
+    expect(decision.activatedExperts.map((e) => e.name)).toEqual(["ops-github"]);
+    expect(decision.activatedExperts[0]?.tools.map((t) => t.name)).toEqual(["list_pull_requests"]);
+    expect(decision.policyFlags.requiresWrite).toBe(false);
+    expect(decision.policyFlags.requiresPrivileged).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:8000/v1/chat/completions");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>).authorization).toBeUndefined();
+    const payload = JSON.parse(String(init.body)) as {
+      model: string;
+      temperature: number;
+      response_format: { type: string };
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(payload.model).toBe("orch-router-1.5b");
+    expect(payload.temperature).toBe(0);
+    expect(payload.response_format).toEqual({ type: "json_object" });
+    expect(payload.messages).toHaveLength(2);
+  });
+
+  it("openai-orch surfaces clean errors without leaking secrets and supports deterministic lexical fallback", async () => {
+    const secretKey = "sk-super-secret-do-not-leak";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("upstream failure", { status: 503 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "not valid json {{" } }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockImplementationOnce(async (_url: unknown, init?: RequestInit) => {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const abortErr = new Error("aborted");
+            abortErr.name = "AbortError";
+            reject(abortErr);
+          });
+        });
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const strictProvider = createOpenAiOrchDecisionProvider({
+      baseUrl: "https://orch.example.test",
+      apiKey: secretKey,
+      timeoutMs: 25,
+    });
+
+    await expect(
+      strictProvider.evaluate("list prs", [
+        { id: "expert:ops-github", type: "bool", instructions: "GitHub expert" },
+      ]),
+    ).rejects.toThrow(/HTTP 503/);
+
+    try {
+      await strictProvider.evaluate("list prs", [
+        { id: "expert:ops-github", type: "bool", instructions: "GitHub expert" },
+      ]);
+      expect.unreachable("expected invalid JSON error");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      expect(msg).toMatch(/invalid JSON/i);
+      expect(msg).not.toContain(secretKey);
+    }
+
+    await expect(
+      strictProvider.evaluate("list prs", [
+        { id: "expert:ops-github", type: "bool", instructions: "GitHub expert" },
+      ]),
+    ).rejects.toThrow(/timed out/i);
+
+    const [, firstInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect((firstInit.headers as Record<string, string>).authorization).toBe(`Bearer ${secretKey}`);
+
+    // Fallback mode deterministically falls back to lexical provider on failure
+    const failingFetch = vi.fn().mockRejectedValue(new Error("network down"));
+    vi.stubGlobal("fetch", failingFetch);
+    const fallbackProvider = createOpenAiOrchDecisionProvider({
+      baseUrl: "https://orch.example.test/v1/chat/completions",
+      fallbackToLexical: true,
+    });
+    const fallbackDecision = await routeQuery(
+      SAMPLE_EXPERTS,
+      { query: "List open pull requests on GitHub", topKExperts: 1 },
+      fallbackProvider,
+    );
+    expect(fallbackDecision.provider).toBe("openai-orch");
+    expect(fallbackDecision.activatedExperts[0]?.name).toBe("ops-github");
+  });
+});
+
+describe("hybrid split-harness mode (lora-hybrid)", () => {
+  const VERBOSE_EXPERTS: McpExpert[] = [
+    {
+      name: "ops-github-read",
+      description: "Read-only GitHub pull requests, commits, and repository metadata.",
+      tiers: ["read"],
+      tools: [
+        {
+          name: "list_pull_requests",
+          tier: "read",
+          description:
+            "List open, closed, or merged pull requests for a GitHub repository with pagination, sorting, label filters, and detailed review state metadata for triage workflows.",
+          inputSchema: {
+            $schema: "https://json-schema.org/draft/2020-12/schema",
+            title: "ListPullRequestsInput",
+            type: "object",
+            additionalProperties: false,
+            required: ["repo"],
+            properties: {
+              repo: {
+                type: "string",
+                title: "Repository",
+                description:
+                  "Target repository in owner/name format for listing pull requests across branches and forks.",
+                examples: ["octocat/hello-world"],
+              },
+              state: {
+                type: "string",
+                enum: ["open", "closed", "all"],
+                default: "open",
+              },
+            },
+          },
+        },
+        {
+          name: "force_push_branch",
+          tier: "write",
+          description: "Force-push a branch to GitHub (write-tier tool).",
+          inputSchema: { type: "object", properties: { branch: { type: "string" } } },
+        },
+      ],
+    },
+    {
+      name: "ops-github-write",
+      description: "Mutating GitHub operations to create issues, merge pull requests, and push.",
+      tiers: ["write"],
+      tools: [
+        {
+          name: "merge_pull_request",
+          tier: "write",
+          description: "Merge an approved pull request into the base branch.",
+          inputSchema: { type: "object", required: ["pr"], properties: { pr: { type: "number" } } },
+        },
+      ],
+    },
+    {
+      name: "ops-aws-admin",
+      description: "Privileged AWS IAM role and KMS secret rotation.",
+      tiers: ["privileged"],
+      tools: [
+        {
+          name: "rotate_iam_key",
+          tier: "privileged",
+          description: "Rotate AWS IAM credentials.",
+          inputSchema: { type: "object", properties: { user: { type: "string" } } },
+        },
+      ],
+    },
+  ];
+
+  it("defaults to routed mode with skill docs enabled and full schemas", async () => {
+    const decision = await routeQuery(
+      VERBOSE_EXPERTS,
+      { query: "List open pull requests on GitHub" },
+      createLexicalDecisionProvider(),
+    );
+    expect(decision.skillMode).toBe("routed");
+    expect(decision.includeSkillDocs).toBe(true);
+    expect(decision.compactSchemasOnly).toBe(false);
+    expect(decision.adapterHint).toBeUndefined();
+    const listTool = decision.activatedExperts
+      .find((e) => e.name === "ops-github-read")
+      ?.tools.find((t) => t.name === "list_pull_requests");
+    expect(listTool?.inputSchema?.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
+  });
+
+  it("returns includeSkillDocs=false, compactSchemasOnly=true, adapterHint, and compacted schemas in lora-hybrid mode", async () => {
+    const decision = await routeQuery(
+      VERBOSE_EXPERTS,
+      {
+        query: "List open pull requests on GitHub",
+        skillMode: "lora-hybrid",
+        adapterHint: "skill-lora-github-v1",
+        includeWrite: false,
+      },
+      createLexicalDecisionProvider(),
+    );
+
+    expect(decision.skillMode).toBe("lora-hybrid");
+    expect(decision.includeSkillDocs).toBe(false);
+    expect(decision.compactSchemasOnly).toBe(true);
+    expect(decision.adapterHint).toBe("skill-lora-github-v1");
+
+    // Hard tier-policy gating: write expert, privileged expert, and write-tier tool are all excluded
+    expect(decision.activatedExperts.map((e) => e.name)).toEqual(["ops-github-read"]);
+    const tools = decision.activatedExperts[0]?.tools ?? [];
+    expect(tools.map((t) => t.name)).toEqual(["list_pull_requests"]);
+
+    // Compacted description & stripped schema metadata
+    const listTool = tools[0];
+    expect((listTool?.description ?? "").length).toBeLessThanOrEqual(120);
+    expect(listTool?.inputSchema?.$schema).toBeUndefined();
+    expect(listTool?.inputSchema?.title).toBeUndefined();
+    expect(listTool?.inputSchema?.additionalProperties).toBeUndefined();
+    expect(listTool?.inputSchema?.required).toEqual(["repo"]);
+    const props = listTool?.inputSchema?.properties as Record<string, Record<string, unknown>>;
+    expect(props.repo?.examples).toBeUndefined();
+    expect(props.repo?.title).toBeUndefined();
+    expect(props.state?.enum).toEqual(["open", "closed", "all"]);
+    expect(props.state?.default).toBeUndefined();
+  });
+
+  it("enforces hard privileged-tier gating in lora-hybrid mode even when query asks for privileged ops", async () => {
+    const provider = createLexicalDecisionProvider();
+    const blocked = await routeQuery(
+      VERBOSE_EXPERTS,
+      {
+        query: "Rotate AWS IAM secrets and credentials",
+        skillMode: "lora-hybrid",
+        adapterHint: "skill-lora-aws-v1",
+      },
+      provider,
+    );
+    expect(blocked.policyFlags.requiresPrivileged).toBe(true);
+    expect(blocked.activatedExperts.some((e) => e.name === "ops-aws-admin")).toBe(false);
+
+    const allowed = await routeQuery(
+      VERBOSE_EXPERTS,
+      {
+        query: "Rotate AWS IAM secrets and credentials",
+        skillMode: "lora-hybrid",
+        adapterHint: "skill-lora-aws-v1",
+        includePrivileged: true,
+      },
+      provider,
+    );
+    expect(allowed.activatedExperts[0]?.name).toBe("ops-aws-admin");
+    expect(allowed.includeSkillDocs).toBe(false);
+    expect(allowed.compactSchemasOnly).toBe(true);
   });
 });
 

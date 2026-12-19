@@ -694,6 +694,38 @@ export async function buildHubHandlers(ctx: HubContext) {
     expect(decision.monotonicExperts[0]).toBe("ops-memory");
     expect(decision.monotonicExperts).toContain("ops-github");
 
+    // POST /route supports skillMode="lora-hybrid" and adapterHint
+    const hybridRouteRes = await fetch(`${baseUrl}/route`, {
+      method: "POST",
+      headers: { Authorization: "Bearer router-hub-token" },
+      body: JSON.stringify({
+        query: "open a github pull request",
+        skillMode: "lora-hybrid",
+        adapterHint: "tickit-skill-lora-v1",
+      }),
+    });
+    expect(hybridRouteRes.status).toBe(200);
+    const hybridDecision = (await hybridRouteRes.json()) as {
+      skillMode: string;
+      includeSkillDocs: boolean;
+      compactSchemasOnly: boolean;
+      adapterHint?: string;
+      activatedExperts: Array<{ name: string }>;
+    };
+    expect(hybridDecision.skillMode).toBe("lora-hybrid");
+    expect(hybridDecision.includeSkillDocs).toBe(false);
+    expect(hybridDecision.compactSchemasOnly).toBe(true);
+    expect(hybridDecision.adapterHint).toBe("tickit-skill-lora-v1");
+    expect(hybridDecision.activatedExperts.map((e) => e.name)).toContain("ops-github");
+
+    // POST /route rejects invalid skillMode with 400
+    const badSkillMode = await fetch(`${baseUrl}/route`, {
+      method: "POST",
+      headers: { Authorization: "Bearer router-hub-token" },
+      body: JSON.stringify({ query: "open a github pull request", skillMode: "invalid-mode" }),
+    });
+    expect(badSkillMode.status).toBe(400);
+
     // POST /route rejects missing query with 400 and GET /route with 405
     const badRoute = await fetch(`${baseUrl}/route`, {
       method: "POST",
