@@ -13,11 +13,16 @@ import type {
   McpExpert,
   RouteDecision,
   RouteRequest,
+  SkillMode,
 } from "./types.ts";
 
 const DEFAULT_THRESHOLD = 0.35;
 const DEFAULT_TOP_K_EXPERTS = 4;
 const DEFAULT_TOP_K_TOOLS = 8;
+const DEFAULT_LORA_HYBRID_TOP_K_TOOLS = 4;
+const DEFAULT_SKILL_MODE: SkillMode = "routed";
+const MAX_COMPACT_TOOL_DESC_CHARS = 120;
+const MAX_COMPACT_PROP_DESC_CHARS = 60;
 const POLICY_THRESHOLD = 0.5;
 const MCP_PROTOCOL_VERSION = "2024-11-05";
 
@@ -80,6 +85,71 @@ function isExpertAllowedByTier(
   return true;
 }
 
+function compactText(value: string, maxChars: number): string {
+  const collapsed = value.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= maxChars) return collapsed;
+  return `${collapsed.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
+}
+
+function compactSchemaNode(node: unknown, depth = 0): Record<string, unknown> | undefined {
+  if (!node || typeof node !== "object" || Array.isArray(node)) return undefined;
+  const rec = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+
+  if (typeof rec.type === "string" || Array.isArray(rec.type)) {
+    out.type = rec.type;
+  }
+  if (Array.isArray(rec.enum)) {
+    out.enum = rec.enum;
+  }
+  if (typeof rec.description === "string" && rec.description.trim()) {
+    out.description = compactText(
+      rec.description,
+      depth === 0 ? MAX_COMPACT_TOOL_DESC_CHARS : MAX_COMPACT_PROP_DESC_CHARS,
+    );
+  }
+  if (Array.isArray(rec.required)) {
+    const req = rec.required.filter((item): item is string => typeof item === "string");
+    if (req.length > 0) out.required = req;
+  }
+  if (
+    depth < 4 &&
+    rec.properties &&
+    typeof rec.properties === "object" &&
+    !Array.isArray(rec.properties)
+  ) {
+    const compactProps: Record<string, unknown> = {};
+    for (const [key, propSchema] of Object.entries(rec.properties as Record<string, unknown>)) {
+      const compacted = compactSchemaNode(propSchema, depth + 1);
+      if (compacted) {
+        compactProps[key] = compacted;
+      }
+    }
+    if (Object.keys(compactProps).length > 0) {
+      out.properties = compactProps;
+    }
+  }
+  if (depth < 4 && rec.items && typeof rec.items === "object" && !Array.isArray(rec.items)) {
+    const compactedItems = compactSchemaNode(rec.items, depth + 1);
+    if (compactedItems) {
+      out.items = compactedItems;
+    }
+  }
+  if (depth < 3 && Array.isArray(rec.oneOf)) {
+    const compacted = rec.oneOf
+      .map((item) => compactSchemaNode(item, depth + 1))
+      .filter((item): item is Record<string, unknown> => item !== undefined);
+    if (compacted.length > 0) out.oneOf = compacted;
+  }
+  if (depth < 3 && Array.isArray(rec.anyOf)) {
+    const compacted = rec.anyOf
+      .map((item) => compactSchemaNode(item, depth + 1))
+      .filter((item): item is Record<string, unknown> => item !== undefined);
+    if (compacted.length > 0) out.anyOf = compacted;
+  }
+  return out;
+}
+
 /** Run 2-tier Mixture-of-Experts routing: Tier 1 expert + policy gating, Tier 2 tool gating. */
 export async function routeQuery(
   experts: McpExpert[],
@@ -87,9 +157,17 @@ export async function routeQuery(
   provider: DecisionProvider,
 ): Promise<RouteDecision> {
   const startedAt = performance.now();
+  const skillMode: SkillMode = request.skillMode ?? DEFAULT_SKILL_MODE;
+  const isLoraHybrid = skillMode === "lora-hybrid";
+  const includeSkillDocs = !isLoraHybrid;
+  const compactSchemasOnly = isLoraHybrid;
+  const adapterHint = request.adapterHint?.trim() || undefined;
   const threshold = request.threshold ?? DEFAULT_THRESHOLD;
   const topKExperts = Math.max(0, request.topKExperts ?? DEFAULT_TOP_K_EXPERTS);
-  const topKTools = Math.max(0, request.topKTools ?? DEFAULT_TOP_K_TOOLS);
+  const topKTools = Math.max(
+    0,
+    request.topKTools ?? (isLoraHybrid ? DEFAULT_LORA_HYBRID_TOP_K_TOOLS : DEFAULT_TOP_K_TOOLS),
+  );
   const includeWrite = request.includeWrite ?? true;
   const includePrivileged = request.includePrivileged ?? false;
 
@@ -120,10 +198,13 @@ export async function routeQuery(
     .sort((a, b) => b.score - a.score || a.expert.name.localeCompare(b.expert.name))
     .slice(0, topKExperts);
 
-  // Tier 2: Single batch evaluating tools across all activated experts that expose tools.
+  // Tier 2: Single batch evaluating policy-allowed tools across all activated experts that expose tools.
   const tier2Questions: DecisionQuestion[] = [];
   for (const { expert } of eligibleExperts) {
     for (const tool of expert.tools) {
+      if (tool.tier && !isExpertAllowedByTier([tool.tier], includeWrite, includePrivileged)) {
+        continue;
+      }
       tier2Questions.push(buildToolQuestion(expert.name, tool.name, tool.description));
     }
   }
@@ -141,13 +222,29 @@ export async function routeQuery(
       topKTools === 0
         ? []
         : expert.tools
+            .filter(
+              (tool) =>
+                !tool.tier || isExpertAllowedByTier([tool.tier], includeWrite, includePrivileged),
+            )
             .map((tool): ActivatedTool => {
               const toolScore = tier2Map.get(`tool:${expert.name}:${tool.name}`) ?? 0;
+              const description =
+                tool.description !== undefined
+                  ? compactSchemasOnly
+                    ? compactText(tool.description, MAX_COMPACT_TOOL_DESC_CHARS)
+                    : tool.description
+                  : undefined;
+              const inputSchema =
+                tool.inputSchema !== undefined
+                  ? compactSchemasOnly
+                    ? compactSchemaNode(tool.inputSchema)
+                    : tool.inputSchema
+                  : undefined;
               return {
                 name: tool.name,
                 score: toolScore,
-                ...(tool.description !== undefined ? { description: tool.description } : {}),
-                ...(tool.inputSchema !== undefined ? { inputSchema: tool.inputSchema } : {}),
+                ...(description !== undefined ? { description } : {}),
+                ...(inputSchema !== undefined ? { inputSchema } : {}),
               };
             })
             .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
@@ -190,6 +287,10 @@ export async function routeQuery(
       privilegedScore,
     },
     monotonicExperts,
+    skillMode,
+    includeSkillDocs,
+    compactSchemasOnly,
+    ...(adapterHint !== undefined ? { adapterHint } : {}),
   };
 }
 
@@ -356,9 +457,24 @@ export function buildExpertsFromSource(sourcePath: string): McpExpert[] {
 export interface MetaRouterHandlerOptions {
   getExperts: () => Promise<McpExpert[]> | McpExpert[];
   provider: DecisionProvider;
+  defaultSkillMode?: SkillMode | undefined;
+  defaultAdapterHint?: string | undefined;
   invokeTool?:
     | ((server: string, tool: string, args: Record<string, unknown>) => Promise<unknown>)
     | undefined;
+}
+
+const VALID_SKILL_MODES = new Set<SkillMode>(["full", "routed", "lora-hybrid"]);
+
+function asOptionalSkillMode(value: unknown): SkillMode | undefined {
+  if (typeof value !== "string") return undefined;
+  return VALID_SKILL_MODES.has(value as SkillMode) ? (value as SkillMode) : undefined;
+}
+
+function asOptionalNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 const META_ROUTER_TOOLS = [
@@ -391,6 +507,17 @@ const META_ROUTER_TOOLS = [
           type: "array",
           items: { type: "string" },
           description: "Previously active expert names for monotonic KV-cache accumulation.",
+        },
+        skillMode: {
+          type: "string",
+          enum: ["full", "routed", "lora-hybrid"],
+          description:
+            'Skill/schema injection mode: "full", "routed" (default), or "lora-hybrid" (compact policy-gated schemas only, omit SKILL.md docs).',
+        },
+        adapterHint: {
+          type: "string",
+          description:
+            "Optional LoRA adapter identifier hint returned with the route decision for hybrid split-harness execution.",
         },
       },
       required: ["query"],
@@ -504,6 +631,9 @@ export function createMetaRouterHandler(options: MetaRouterHandlerOptions): RpcH
                 includeWrite: asOptionalBoolean(args.includeWrite),
                 includePrivileged: asOptionalBoolean(args.includePrivileged),
                 activeExperts: asOptionalStringArray(args.activeExperts),
+                skillMode: asOptionalSkillMode(args.skillMode) ?? options.defaultSkillMode,
+                adapterHint:
+                  asOptionalNonEmptyString(args.adapterHint) ?? options.defaultAdapterHint,
               },
               options.provider,
             );

@@ -195,8 +195,10 @@ export {
   createGeminiDecisionProvider,
   createJevDecisionProvider,
   createLexicalDecisionProvider,
+  createOpenAiOrchDecisionProvider,
   type GeminiDecisionProviderOptions,
   type JevDecisionProviderOptions,
+  type OpenAiOrchDecisionProviderOptions,
   type ResolveDecisionProviderOptions,
   resolveDecisionProvider,
 } from "./router/providers.ts";
@@ -212,6 +214,7 @@ export type {
   RouteDecision,
   RoutePolicyFlags,
   RouteRequest,
+  SkillMode,
 } from "./router/types.ts";
 export {
   type ApprovalAction,
