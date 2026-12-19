@@ -19,7 +19,7 @@ import { buildSparseIndex } from "./registry/store.ts";
 import type { RegistryConfig } from "./registry/types.ts";
 import { buildExpertsFromSource, routeQuery } from "./router/moe.ts";
 import { resolveDecisionProvider } from "./router/providers.ts";
-import type { DecisionProviderId } from "./router/types.ts";
+import type { DecisionProviderId, SkillMode } from "./router/types.ts";
 import {
   type ApprovalMode,
   listPasskeys,
@@ -62,16 +62,26 @@ const VALID_DECISION_PROVIDERS = new Set<DecisionProviderId>([
   "clef",
   "jev",
   "gemini-decision",
+  "openai-orch",
 ]);
+const VALID_SKILL_MODES = new Set<SkillMode>(["full", "routed", "lora-hybrid"]);
 
 function parseDecisionProvider(value: string | undefined): DecisionProviderId | undefined {
   if (!value) return undefined;
   if (!VALID_DECISION_PROVIDERS.has(value as DecisionProviderId)) {
     throw new Error(
-      `Invalid --provider "${value}". Expected one of: lexical, clef, jev, gemini-decision.`,
+      `Invalid --provider "${value}". Expected one of: lexical, clef, jev, gemini-decision, openai-orch.`,
     );
   }
   return value as DecisionProviderId;
+}
+
+function parseSkillMode(value: string | undefined): SkillMode | undefined {
+  if (!value) return undefined;
+  if (!VALID_SKILL_MODES.has(value as SkillMode)) {
+    throw new Error(`Invalid --skill-mode "${value}". Expected one of: full, routed, lora-hybrid.`);
+  }
+  return value as SkillMode;
 }
 
 function parseHarness(value: string | undefined, flag: string): HarnessId {
@@ -104,7 +114,7 @@ Usage:
   litemcp approve list [--json]
   litemcp approve revoke <id> [--json]
   litemcp approve request --tool <name> --summary <text> [--args-json <json>] [--scope <text>] [--price <text>] [--mode auto|passkey|native-os|typed] [--ttl-ms <ms>] [--json]
-  litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--relay <wss-url>] [--relay-token-env <ENV>] [--idle-timeout-ms <ms>] [--backend-idle-ms <ms>]
+  litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--provider lexical|clef|jev|gemini-decision|openai-orch] [--base-url <url>] [--model <name>] [--skill-mode full|routed|lora-hybrid] [--adapter-hint <name>] [--relay <wss-url>] [--relay-token-env <ENV>] [--idle-timeout-ms <ms>] [--backend-idle-ms <ms>]
   litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>]... [--probe-tool <route/tool>] [--token-env <name>] [--json]
   litemcp hooks init [repo-dir] [--config <path>] [--harnesses a,b] [--force] [--json]
   litemcp hooks install [repo-dir] [--config <path>] [--harnesses a,b] [--bridge-self | --bridge-cmd <cmd>] [--dry-run] [--json]
@@ -117,7 +127,7 @@ Usage:
   litemcp graph [workspace-dir] [--json]
   litemcp audit [workspace-dir] [--json]
   litemcp publish-index <suite-dir> [--out <path>] [--name <name>] [--git-url <url>] [--git-ref <sha>] [--json]
-  litemcp route <query> --source <suite-or-index> [--provider lexical|clef|jev|gemini-decision] [--top-k-experts <n>] [--top-k-tools <n>] [--threshold <f>] [--include-write] [--include-privileged] [--json]
+  litemcp route <query> --source <suite-or-index> [--provider lexical|clef|jev|gemini-decision|openai-orch] [--base-url <url>] [--model <name>] [--skill-mode full|routed|lora-hybrid] [--adapter-hint <name>] [--top-k-experts <n>] [--top-k-tools <n>] [--threshold <f>] [--include-write] [--include-privileged] [--json]
 `;
 }
 
@@ -530,11 +540,26 @@ async function runServeCommand(args: ParsedArgs): Promise<void> {
   const relayToken = relayTokenEnv ? process.env[relayTokenEnv]?.trim() : undefined;
   const idleRaw = stringFlag(args.flags, "idle-timeout-ms");
   const backendIdleRaw = stringFlag(args.flags, "backend-idle-ms");
+  const providerId = parseDecisionProvider(
+    stringFlag(args.flags, "provider") ?? process.env.LITEMCP_DECISION_PROVIDER?.trim(),
+  );
+  const decisionProvider = providerId
+    ? resolveDecisionProvider({
+        provider: providerId,
+        baseUrl: stringFlag(args.flags, "base-url"),
+        model: stringFlag(args.flags, "model"),
+      })
+    : undefined;
+  const defaultSkillMode = parseSkillMode(stringFlag(args.flags, "skill-mode"));
+  const defaultAdapterHint = stringFlag(args.flags, "adapter-hint")?.trim() || undefined;
   await runServeCli({
     configPath,
     port: portRaw ? Number(portRaw) : undefined,
     tokenEnv: stringFlag(args.flags, "token-env"),
     tokenFile: stringFlag(args.flags, "token-file"),
+    decisionProvider,
+    defaultSkillMode,
+    defaultAdapterHint,
     relayUrl: stringFlag(args.flags, "relay"),
     relayToken,
     idleTimeoutMs: idleRaw ? Number(idleRaw) : undefined,
@@ -884,6 +909,8 @@ async function runRouteCommand(args: ParsedArgs): Promise<void> {
   if (!source) throw new Error("route requires --source <suite-or-index>");
 
   const providerId = parseDecisionProvider(stringFlag(args.flags, "provider"));
+  const skillMode = parseSkillMode(stringFlag(args.flags, "skill-mode"));
+  const adapterHint = stringFlag(args.flags, "adapter-hint")?.trim() || undefined;
   const topKExperts = parseOptionalNumberFlag(args.flags, "top-k-experts");
   const topKTools = parseOptionalNumberFlag(args.flags, "top-k-tools");
   const threshold = parseOptionalNumberFlag(args.flags, "threshold");
@@ -891,7 +918,11 @@ async function runRouteCommand(args: ParsedArgs): Promise<void> {
   const includePrivileged = parseOptionalBoolFlag(args.flags, "include-privileged");
 
   const experts = buildExpertsFromSource(source);
-  const provider = resolveDecisionProvider({ provider: providerId });
+  const provider = resolveDecisionProvider({
+    provider: providerId,
+    baseUrl: stringFlag(args.flags, "base-url"),
+    model: stringFlag(args.flags, "model"),
+  });
   const decision = await routeQuery(
     experts,
     {
@@ -901,6 +932,8 @@ async function runRouteCommand(args: ParsedArgs): Promise<void> {
       threshold,
       includeWrite,
       includePrivileged,
+      skillMode,
+      adapterHint,
     },
     provider,
   );
@@ -910,8 +943,9 @@ async function runRouteCommand(args: ParsedArgs): Promise<void> {
     return;
   }
 
+  const hybridInfo = ` | skillMode=${decision.skillMode} includeSkillDocs=${decision.includeSkillDocs} compactSchemasOnly=${decision.compactSchemasOnly}${decision.adapterHint ? ` adapterHint=${decision.adapterHint}` : ""}`;
   process.stdout.write(
-    `Provider: ${decision.provider} (${decision.latencyMs}ms) | write=${decision.policyFlags.requiresWrite} (${decision.policyFlags.writeScore.toFixed(2)}) privileged=${decision.policyFlags.requiresPrivileged} (${decision.policyFlags.privilegedScore.toFixed(2)})\n`,
+    `Provider: ${decision.provider} (${decision.latencyMs}ms) | write=${decision.policyFlags.requiresWrite} (${decision.policyFlags.writeScore.toFixed(2)}) privileged=${decision.policyFlags.requiresPrivileged} (${decision.policyFlags.privilegedScore.toFixed(2)})${hybridInfo}\n`,
   );
   if (decision.activatedExperts.length === 0) {
     process.stdout.write("Activated experts: (none)\n");

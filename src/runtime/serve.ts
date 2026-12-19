@@ -24,7 +24,13 @@ import { createLogger } from "../logger.ts";
 import type { McpPermissionTier } from "../registry/types.ts";
 import { createMetaRouterHandler, routeQuery } from "../router/moe.ts";
 import { resolveDecisionProvider } from "../router/providers.ts";
-import type { DecisionProvider, ExpertToolInfo, McpExpert, RouteRequest } from "../router/types.ts";
+import type {
+  DecisionProvider,
+  ExpertToolInfo,
+  McpExpert,
+  RouteRequest,
+  SkillMode,
+} from "../router/types.ts";
 import type { CanonicalMcpServer } from "../types.ts";
 import {
   ApprovalBroker,
@@ -70,6 +76,8 @@ export interface ServeHubOptions {
   handlers?: Record<string, RpcHandler> | undefined;
   routerExperts?: McpExpert[] | undefined;
   decisionProvider?: DecisionProvider | undefined;
+  defaultSkillMode?: SkillMode | undefined;
+  defaultAdapterHint?: string | undefined;
   requestTimeoutMs?: number | undefined;
   eventBus?: EventBus | undefined;
   webhookSecrets?: WebhookSecrets | undefined;
@@ -648,6 +656,8 @@ function parseToolsListResult(rpcResponse: unknown): ExpertToolInfo[] {
   return tools;
 }
 
+const VALID_SKILL_MODES = new Set<SkillMode>(["full", "routed", "lora-hybrid"]);
+
 function parseRouteRequestBody(raw: unknown): RouteRequest | string {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return "route body must be a JSON object";
@@ -656,6 +666,20 @@ function parseRouteRequestBody(raw: unknown): RouteRequest | string {
   const query = typeof rec.query === "string" ? rec.query.trim() : "";
   if (!query) {
     return "route body requires non-empty string query";
+  }
+  let skillMode: SkillMode | undefined;
+  if (rec.skillMode !== undefined) {
+    if (typeof rec.skillMode !== "string" || !VALID_SKILL_MODES.has(rec.skillMode as SkillMode)) {
+      return 'route body "skillMode" must be one of: full, routed, lora-hybrid';
+    }
+    skillMode = rec.skillMode as SkillMode;
+  }
+  let adapterHint: string | undefined;
+  if (rec.adapterHint !== undefined) {
+    if (typeof rec.adapterHint !== "string") {
+      return 'route body "adapterHint" must be a string';
+    }
+    adapterHint = rec.adapterHint.trim() || undefined;
   }
   return {
     query,
@@ -677,6 +701,8 @@ function parseRouteRequestBody(raw: unknown): RouteRequest | string {
     activeExperts: Array.isArray(rec.activeExperts)
       ? rec.activeExperts.filter((item): item is string => typeof item === "string")
       : undefined,
+    skillMode,
+    adapterHint,
   };
 }
 
@@ -766,6 +792,8 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
   const metaRouterHandler = createMetaRouterHandler({
     getExperts: getRouterExperts,
     provider: decisionProvider,
+    defaultSkillMode: options.defaultSkillMode,
+    defaultAdapterHint: options.defaultAdapterHint,
     invokeTool: async (serverName, toolName, toolArgs) => {
       const targetHandler = handlers.get(serverName);
       if (!targetHandler) {
@@ -1159,7 +1187,15 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
       }
       try {
         const experts = await getRouterExperts();
-        const decision = await routeQuery(experts, routeRequest, decisionProvider);
+        const decision = await routeQuery(
+          experts,
+          {
+            ...routeRequest,
+            skillMode: routeRequest.skillMode ?? options.defaultSkillMode,
+            adapterHint: routeRequest.adapterHint ?? options.defaultAdapterHint,
+          },
+          decisionProvider,
+        );
         sendJson(res, 200, decision);
       } catch (err) {
         sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
@@ -1397,6 +1433,9 @@ export async function runServeCli(options: {
   webhookSecrets?: WebhookSecrets | undefined;
   idleTimeoutMs?: number | undefined;
   backendIdleTimeoutMs?: number | undefined;
+  decisionProvider?: DecisionProvider | undefined;
+  defaultSkillMode?: SkillMode | undefined;
+  defaultAdapterHint?: string | undefined;
 }): Promise<void> {
   const loaded = await loadServeHandlersAndBackends(options.configPath);
   const envPortRaw = loaded.portEnv ? process.env[loaded.portEnv]?.trim() : undefined;
@@ -1408,6 +1447,14 @@ export async function runServeCli(options: {
   const token = resolveOrCreateServeToken(options.tokenEnv, options.tokenFile ?? loaded.tokenFile);
   const relayUrl = options.relayUrl ?? process.env.LITEMCP_RELAY_URL?.trim() ?? undefined;
   const relayToken = options.relayToken ?? process.env.LITEMCP_RELAY_TOKEN?.trim() ?? undefined;
+  const envSkillModeRaw = process.env.LITEMCP_SKILL_MODE?.trim();
+  const envSkillMode =
+    envSkillModeRaw && VALID_SKILL_MODES.has(envSkillModeRaw as SkillMode)
+      ? (envSkillModeRaw as SkillMode)
+      : undefined;
+  const defaultSkillMode = options.defaultSkillMode ?? envSkillMode;
+  const defaultAdapterHint =
+    options.defaultAdapterHint ?? (process.env.LITEMCP_ADAPTER_HINT?.trim() || undefined);
   const parseEnvMs = (name: string): number | undefined => {
     const raw = process.env[name]?.trim();
     if (!raw) return undefined;
@@ -1429,6 +1476,9 @@ export async function runServeCli(options: {
     port,
     handlers: loaded.handlers,
     backends: loaded.backends,
+    decisionProvider: options.decisionProvider,
+    defaultSkillMode,
+    defaultAdapterHint,
     relayUrl,
     relayToken,
     webhookSecrets,
