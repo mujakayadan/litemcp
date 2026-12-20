@@ -10,6 +10,7 @@ import {
   routeQuery,
 } from "./moe.ts";
 import {
+  createCascadedDecisionProvider,
   createClefDecisionProvider,
   createGeminiDecisionProvider,
   createJevDecisionProvider,
@@ -987,5 +988,72 @@ describe("createMetaRouterHandler (fixed 3-tool MCP server)", () => {
     expect(invoked).toEqual([
       { server: "ops-github", tool: "list_pull_requests", args: { state: "open" } },
     ]);
+  });
+
+  it("cascaded provider short-circuits high-confidence single-expert queries and escalates low-margin composite ones", async () => {
+    const escalationEval = vi.fn().mockResolvedValue([
+      { id: "expert:ops-github", probability: 0.94 },
+      { id: "expert:ops-vercel", probability: 0.89 },
+    ]);
+    const events: Array<{ escalated: boolean; top1: number; margin: number }> = [];
+
+    const fastPrimary = {
+      id: "lexical" as const,
+      evaluate: vi
+        .fn()
+        .mockResolvedValueOnce([
+          { id: "expert:ops-github", probability: 0.91 },
+          { id: "expert:ops-vercel", probability: 0.12 },
+          { id: "__policy_write", probability: 0.1 },
+        ])
+        .mockResolvedValueOnce([
+          { id: "expert:ops-github", probability: 0.62 },
+          { id: "expert:ops-vercel", probability: 0.58 },
+          { id: "__policy_write", probability: 0.1 },
+        ]),
+    };
+
+    const cascade = createCascadedDecisionProvider({
+      primary: fastPrimary,
+      escalation: { id: "jev", evaluate: escalationEval },
+      highConfidenceThreshold: 0.78,
+      minMargin: 0.15,
+      onDecision: (info) => events.push(info),
+    });
+
+    const questions = [
+      { id: "expert:ops-github", type: "bool" as const, instructions: "GitHub" },
+      { id: "expert:ops-vercel", type: "bool" as const, instructions: "Vercel" },
+      { id: "__policy_write", type: "bool" as const, instructions: "Write" },
+    ];
+
+    const fastScores = await cascade.evaluate("list github prs", questions);
+    expect(escalationEval).not.toHaveBeenCalled();
+    expect(fastScores[0]?.probability).toBe(0.91);
+    expect(events[0]?.escalated).toBe(false);
+
+    const escalatedScores = await cascade.evaluate("check github pr and vercel deploy", questions);
+    expect(escalationEval).toHaveBeenCalledTimes(1);
+    expect(escalatedScores[1]?.probability).toBe(0.89);
+    expect(events[1]?.escalated).toBe(true);
+  });
+
+  it("cascaded provider falls back cleanly to primary when escalation errors", async () => {
+    const cascade = createCascadedDecisionProvider({
+      primary: {
+        id: "lexical",
+        evaluate: vi.fn().mockResolvedValue([{ id: "expert:ops-aws", probability: 0.55 }]),
+      },
+      escalation: {
+        id: "jev",
+        evaluate: vi.fn().mockRejectedValue(new Error("upstream 503")),
+      },
+      fallbackOnError: true,
+    });
+
+    const scores = await cascade.evaluate("aws cost", [
+      { id: "expert:ops-aws", type: "bool", instructions: "AWS" },
+    ]);
+    expect(scores[0]?.probability).toBe(0.55);
   });
 });

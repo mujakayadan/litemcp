@@ -1,6 +1,12 @@
 import type { McpPermissionTier } from "../registry/types.ts";
 
-export type DecisionProviderId = "lexical" | "clef" | "jev" | "gemini-decision" | "openai-orch";
+export type DecisionProviderId =
+  | "lexical"
+  | "clef"
+  | "jev"
+  | "gemini-decision"
+  | "openai-orch"
+  | "cascade";
 
 export type SkillMode = "full" | "routed" | "lora-hybrid";
 

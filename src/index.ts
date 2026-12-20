@@ -190,7 +190,9 @@ export {
   routeQuery,
 } from "./router/moe.ts";
 export {
+  type CascadedDecisionProviderOptions,
   type ClefDecisionProviderOptions,
+  createCascadedDecisionProvider,
   createClefDecisionProvider,
   createGeminiDecisionProvider,
   createJevDecisionProvider,
