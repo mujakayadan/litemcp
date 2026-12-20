@@ -579,6 +579,7 @@ async function runServeCommand(args: ParsedArgs): Promise<void> {
     : undefined;
   const defaultSkillMode = parseSkillMode(stringFlag(args.flags, "skill-mode"));
   const defaultAdapterHint = stringFlag(args.flags, "adapter-hint")?.trim() || undefined;
+  const metricsPath = stringFlag(args.flags, "metrics-file")?.trim() || undefined;
   await runServeCli({
     configPath,
     port: portRaw ? Number(portRaw) : undefined,
@@ -587,6 +588,7 @@ async function runServeCommand(args: ParsedArgs): Promise<void> {
     decisionProvider,
     defaultSkillMode,
     defaultAdapterHint,
+    metricsPath,
     relayUrl: stringFlag(args.flags, "relay"),
     relayToken,
     idleTimeoutMs: idleRaw ? Number(idleRaw) : undefined,
