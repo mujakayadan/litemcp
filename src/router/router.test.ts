@@ -331,13 +331,13 @@ describe("remote decision providers (mocked fetch)", () => {
     expect((init.headers as Record<string, string>).authorization).toBe("Bearer test-jev-secret");
   });
 
-  it("calls Gemini Decisions API mapping bool -> noul with maxOutputTokens: 0", async () => {
+  it("calls Gemini Decisions API mapping bool -> noul with keyed questions map", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
-          decisions: {
-            q1: { probability: 0.93 },
-            q2: { probability: 0.65, choice: "read" },
+          answers: {
+            q1: { type: "noul", noul: 0.93, confidence: 0.93 },
+            q2: { type: "choice", probability: 0.65, choice: "read" },
           },
         }),
         { status: 200, headers: { "content-type": "application/json" } },
@@ -357,17 +357,15 @@ describe("remote decision providers (mocked fetch)", () => {
     expect(scores[0]?.probability).toBe(0.93);
     expect(scores[1]?.choice).toBe("read");
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain("gemini-decision-1:decide");
+    expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/decisions");
     expect((init.headers as Record<string, string>)["x-goog-api-key"]).toBe("test-gemini-key");
     const payload = JSON.parse(String(init.body)) as {
       model: string;
-      maxOutputTokens: number;
-      questions: Array<{ id: string; type: string }>;
+      questions: Record<string, { type: string }>;
     };
-    expect(payload.model).toBe("gemini-decision-1");
-    expect(payload.maxOutputTokens).toBe(0);
-    expect(payload.questions[0]?.type).toBe("noul");
-    expect(payload.questions[1]?.type).toBe("choice");
+    expect(payload.model).toBe("gemini-decision-2");
+    expect(payload.questions.q1?.type).toBe("noul");
+    expect(payload.questions.q2?.type).toBe("choice");
   });
 
   it("resolveDecisionProvider defaults to lexical and validates remote credentials", () => {
