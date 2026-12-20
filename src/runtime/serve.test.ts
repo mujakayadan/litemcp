@@ -1020,3 +1020,63 @@ it("classifies companion read servers and readOnlyHint servers as read tier on P
     await hub.close();
   }
 });
+
+it("appends privacy-safe JSONL router telemetry without storing raw query text", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "litemcp-router-metrics-"));
+  const metricsPath = join(dir, "router-metrics.jsonl");
+  const token = crypto.randomUUID();
+  const hub = createServeHub({
+    token,
+    port: 0,
+    metricsPath,
+    handlers: {
+      github: () => ({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          tools: [
+            {
+              name: "github_pr_checks",
+              description: "Inspect GitHub PR CI checks",
+              annotations: { readOnlyHint: true },
+            },
+          ],
+        },
+      }),
+    },
+  });
+  await new Promise<void>((resolve) => hub.server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = hub.server.address();
+    if (!address || typeof address === "string") throw Error("Missing port");
+    const secretSentinel = "SECRET_PROMPT_SENTINEL_12345";
+    const res = await fetch(`http://127.0.0.1:${address.port}/route`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        query: `Check GitHub PR CI checks for ${secretSentinel}`,
+        includeWrite: false,
+      }),
+    });
+    expect(res.status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const raw = readFileSync(metricsPath, "utf8").trim();
+    expect(raw).not.toContain(secretSentinel);
+    const parsed = JSON.parse(raw) as {
+      source: string;
+      provider: string;
+      activatedExperts: string[];
+      totalExperts: number;
+    };
+    expect(parsed.source).toBe("http");
+    expect(parsed.provider).toBe("lexical");
+    expect(parsed.activatedExperts).toContain("github");
+    expect(parsed.totalExperts).toBe(1);
+  } finally {
+    await hub.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

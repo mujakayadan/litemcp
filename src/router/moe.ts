@@ -462,6 +462,7 @@ export interface MetaRouterHandlerOptions {
   invokeTool?:
     | ((server: string, tool: string, args: Record<string, unknown>) => Promise<unknown>)
     | undefined;
+  onDecision?: ((decision: RouteDecision, totalExperts: number) => void) | undefined;
 }
 
 const VALID_SKILL_MODES = new Set<SkillMode>(["full", "routed", "lora-hybrid"]);
@@ -637,6 +638,7 @@ export function createMetaRouterHandler(options: MetaRouterHandlerOptions): RpcH
               },
               options.provider,
             );
+            options.onDecision?.(decision, experts.length);
             return rpcOk(id, {
               content: [{ type: "text", text: JSON.stringify(decision) }],
               structuredContent: decision,
