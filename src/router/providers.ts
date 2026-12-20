@@ -873,8 +873,72 @@ export function createOpenAiOrchDecisionProvider(
   };
 }
 
+export interface CascadedDecisionProviderOptions {
+  primary?: DecisionProvider | undefined;
+  escalation: DecisionProvider;
+  /** Minimum top-1 non-policy score required to accept the fast primary decision. Default: 0.78. */
+  highConfidenceThreshold?: number | undefined;
+  /** Minimum gap (top1 - top2) required to accept a single-expert fast decision. Default: 0.15. */
+  minMargin?: number | undefined;
+  /** Fall back to primary if escalation throws. Default: true. */
+  fallbackOnError?: boolean | undefined;
+  /** Optional telemetry callback invoked after each evaluation. */
+  onDecision?: ((info: { escalated: boolean; top1: number; margin: number }) => void) | undefined;
+}
+
+const DEFAULT_CASCADE_CONFIDENCE = 0.78;
+const DEFAULT_CASCADE_MARGIN = 0.15;
+
+/**
+ * Create a cascaded decision provider: runs a fast local primary provider (<1 ms) and escalates
+ * only low-confidence, low-margin, or multi-expert queries to a remote hosted decision model.
+ */
+export function createCascadedDecisionProvider(
+  opts: CascadedDecisionProviderOptions,
+): DecisionProvider {
+  const primary = opts.primary ?? createLexicalDecisionProvider();
+  const highConfidenceThreshold = opts.highConfidenceThreshold ?? DEFAULT_CASCADE_CONFIDENCE;
+  const minMargin = opts.minMargin ?? DEFAULT_CASCADE_MARGIN;
+  const fallbackOnError = opts.fallbackOnError ?? true;
+
+  return {
+    id: "cascade",
+    async evaluate(input: string, questions: DecisionQuestion[]): Promise<DecisionScore[]> {
+      const localScores = await primary.evaluate(input, questions);
+      const expertScores = localScores
+        .filter((s) => !s.id.startsWith("__policy_"))
+        .map((s) => s.probability)
+        .sort((a, b) => b - a);
+      const top1 = expertScores[0] ?? 0;
+      const top2 = expertScores[1] ?? 0;
+      const margin = top1 - top2;
+
+      const confidentSingle = top1 >= highConfidenceThreshold && margin >= minMargin;
+      if (confidentSingle) {
+        opts.onDecision?.({ escalated: false, top1, margin });
+        return localScores;
+      }
+
+      try {
+        const escalatedScores = await opts.escalation.evaluate(input, questions);
+        opts.onDecision?.({ escalated: true, top1, margin });
+        return escalatedScores;
+      } catch (err) {
+        if (fallbackOnError) {
+          opts.onDecision?.({ escalated: false, top1, margin });
+          return localScores;
+        }
+        throw err instanceof Error ? err : new Error(String(err));
+      }
+    },
+  };
+}
+
 export interface ResolveDecisionProviderOptions {
   provider?: DecisionProviderId | undefined;
+  fallbackProvider?: Exclude<DecisionProviderId, "cascade" | "lexical"> | undefined;
+  cascadeThreshold?: number | undefined;
+  cascadeMargin?: number | undefined;
   apiKey?: string | undefined;
   baseUrl?: string | undefined;
   model?: string | undefined;
@@ -889,20 +953,28 @@ export function resolveDecisionProvider(opts?: ResolveDecisionProviderOptions): 
     case "lexical":
       return createLexicalDecisionProvider();
     case "clef": {
+      const model = opts?.model?.trim() || DEFAULT_CLEF_MODEL;
+      const cfAccount = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
       const baseUrl =
         opts?.baseUrl?.trim() ||
         process.env.CLEF_DECISION_URL?.trim() ||
-        process.env.LITEMCP_CLEF_URL?.trim();
+        process.env.LITEMCP_CLEF_URL?.trim() ||
+        (cfAccount
+          ? `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/run/@cf/cloudflare/${model}`
+          : undefined);
       if (!baseUrl) {
         throw new Error(
-          'Decision provider "clef" requires baseUrl (or CLEF_DECISION_URL environment variable)',
+          'Decision provider "clef" requires baseUrl (or CLEF_DECISION_URL / CLOUDFLARE_ACCOUNT_ID environment variable)',
         );
       }
-      const apiKey = opts?.apiKey?.trim() || process.env.CLEF_API_KEY?.trim();
+      const apiKey =
+        opts?.apiKey?.trim() ||
+        process.env.CLEF_API_KEY?.trim() ||
+        process.env.CLEF_API_TOKEN?.trim();
       return createClefDecisionProvider({
         baseUrl,
         apiKey,
-        model: opts?.model,
+        model,
       });
     }
     case "jev": {
@@ -958,6 +1030,25 @@ export function resolveDecisionProvider(opts?: ResolveDecisionProviderOptions): 
         model,
         timeoutMs: opts?.timeoutMs,
         fallbackToLexical: opts?.fallbackToLexical,
+      });
+    }
+    case "cascade": {
+      const fallbackId =
+        opts?.fallbackProvider ??
+        (process.env.LITEMCP_CASCADE_FALLBACK_PROVIDER?.trim() as
+          | Exclude<DecisionProviderId, "cascade" | "lexical">
+          | undefined) ??
+        "jev";
+      const escalation = resolveDecisionProvider({
+        ...opts,
+        provider: fallbackId,
+      });
+      return createCascadedDecisionProvider({
+        primary: createLexicalDecisionProvider(),
+        escalation,
+        highConfidenceThreshold: opts?.cascadeThreshold,
+        minMargin: opts?.cascadeMargin,
+        fallbackOnError: opts?.fallbackToLexical ?? true,
       });
     }
     default: {
