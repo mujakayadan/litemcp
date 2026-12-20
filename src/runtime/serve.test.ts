@@ -943,3 +943,80 @@ it("drains a timed-out child without replay or interrupting concurrent reads and
     await hub.close();
   }
 });
+
+it("classifies companion read servers and readOnlyHint servers as read tier on POST /route", async () => {
+  const token = crypto.randomUUID();
+  const hub = createServeHub({
+    token,
+    port: 0,
+    handlers: {
+      github: () => ({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          tools: [
+            { name: "github_pr_checks", description: "Inspect GitHub pull request CI checks" },
+          ],
+        },
+      }),
+      "ops-github-write": () => ({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          tools: [{ name: "github_pr_create", description: "Create a GitHub pull request" }],
+        },
+      }),
+      oss: () => ({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          tools: [
+            {
+              name: "oss_package",
+              description: "Inspect open source package metadata",
+              annotations: { readOnlyHint: true },
+            },
+          ],
+        },
+      }),
+      standalone: () => ({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          tools: [{ name: "standalone_mutate", description: "Unknown standalone server tool" }],
+        },
+      }),
+    },
+  });
+  await new Promise<void>((resolve) => hub.server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = hub.server.address();
+    if (!address || typeof address === "string") throw Error("Missing port");
+    const route = async (query: string, includeWrite: boolean) => {
+      const res = await fetch(`http://127.0.0.1:${address.port}/route`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ query, includeWrite, includePrivileged: false }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as {
+        activatedExperts: Array<{ name: string; tiers: string[] }>;
+      };
+    };
+
+    const ghRead = await route("Check GitHub pull request CI checks", false);
+    expect(ghRead.activatedExperts.map((e) => e.name)).toContain("github");
+    expect(ghRead.activatedExperts.map((e) => e.name)).not.toContain("ops-github-write");
+
+    const ossRead = await route("Inspect open source package metadata", false);
+    expect(ossRead.activatedExperts.map((e) => e.name)).toContain("oss");
+
+    const standaloneRead = await route("Unknown standalone server tool", false);
+    expect(standaloneRead.activatedExperts.map((e) => e.name)).not.toContain("standalone");
+  } finally {
+    await hub.close();
+  }
+});
