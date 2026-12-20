@@ -564,9 +564,7 @@ export interface ClefDecisionProviderOptions {
   model?: string | undefined;
 }
 
-function buildQuestionMap(
-  questions: DecisionQuestion[],
-): Record<string, Record<string, unknown>> {
+function buildQuestionMap(questions: DecisionQuestion[]): Record<string, Record<string, unknown>> {
   const mapped: Record<string, Record<string, unknown>> = {};
   for (const q of questions) {
     mapped[q.id] = {
