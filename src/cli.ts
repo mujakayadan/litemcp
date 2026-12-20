@@ -63,6 +63,7 @@ const VALID_DECISION_PROVIDERS = new Set<DecisionProviderId>([
   "jev",
   "gemini-decision",
   "openai-orch",
+  "cascade",
 ]);
 const VALID_SKILL_MODES = new Set<SkillMode>(["full", "routed", "lora-hybrid"]);
 
@@ -70,10 +71,27 @@ function parseDecisionProvider(value: string | undefined): DecisionProviderId | 
   if (!value) return undefined;
   if (!VALID_DECISION_PROVIDERS.has(value as DecisionProviderId)) {
     throw new Error(
-      `Invalid --provider "${value}". Expected one of: lexical, clef, jev, gemini-decision, openai-orch.`,
+      `Invalid --provider "${value}". Expected one of: lexical, clef, jev, gemini-decision, openai-orch, cascade.`,
     );
   }
   return value as DecisionProviderId;
+}
+
+function parseFallbackProvider(
+  value: string | undefined,
+): Exclude<DecisionProviderId, "cascade" | "lexical"> | undefined {
+  if (!value) return undefined;
+  if (
+    value !== "clef" &&
+    value !== "jev" &&
+    value !== "gemini-decision" &&
+    value !== "openai-orch"
+  ) {
+    throw new Error(
+      `Invalid --fallback-provider "${value}". Expected one of: clef, jev, gemini-decision, openai-orch.`,
+    );
+  }
+  return value;
 }
 
 function parseSkillMode(value: string | undefined): SkillMode | undefined {
@@ -114,7 +132,7 @@ Usage:
   litemcp approve list [--json]
   litemcp approve revoke <id> [--json]
   litemcp approve request --tool <name> --summary <text> [--args-json <json>] [--scope <text>] [--price <text>] [--mode auto|passkey|native-os|typed] [--ttl-ms <ms>] [--json]
-  litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--provider lexical|clef|jev|gemini-decision|openai-orch] [--base-url <url>] [--model <name>] [--skill-mode full|routed|lora-hybrid] [--adapter-hint <name>] [--relay <wss-url>] [--relay-token-env <ENV>] [--idle-timeout-ms <ms>] [--backend-idle-ms <ms>]
+  litemcp serve --config <path> [--port <n>] [--token-env <ENV>] [--token-file <path>] [--provider lexical|clef|jev|gemini-decision|openai-orch|cascade] [--fallback-provider clef|jev|gemini-decision|openai-orch] [--cascade-threshold <f>] [--cascade-margin <f>] [--base-url <url>] [--model <name>] [--skill-mode full|routed|lora-hybrid] [--adapter-hint <name>] [--relay <wss-url>] [--relay-token-env <ENV>] [--idle-timeout-ms <ms>] [--backend-idle-ms <ms>]
   litemcp doctor [--dir <compiled-plugins-dir>] [--probe-url <url>]... [--probe-tool <route/tool>] [--token-env <name>] [--json]
   litemcp hooks init [repo-dir] [--config <path>] [--harnesses a,b] [--force] [--json]
   litemcp hooks install [repo-dir] [--config <path>] [--harnesses a,b] [--bridge-self | --bridge-cmd <cmd>] [--dry-run] [--json]
@@ -127,7 +145,7 @@ Usage:
   litemcp graph [workspace-dir] [--json]
   litemcp audit [workspace-dir] [--json]
   litemcp publish-index <suite-dir> [--out <path>] [--name <name>] [--git-url <url>] [--git-ref <sha>] [--json]
-  litemcp route <query> --source <suite-or-index> [--provider lexical|clef|jev|gemini-decision|openai-orch] [--base-url <url>] [--model <name>] [--skill-mode full|routed|lora-hybrid] [--adapter-hint <name>] [--top-k-experts <n>] [--top-k-tools <n>] [--threshold <f>] [--include-write] [--include-privileged] [--json]
+  litemcp route <query> --source <suite-or-index> [--provider lexical|clef|jev|gemini-decision|openai-orch|cascade] [--fallback-provider clef|jev|gemini-decision|openai-orch] [--cascade-threshold <f>] [--cascade-margin <f>] [--base-url <url>] [--model <name>] [--skill-mode full|routed|lora-hybrid] [--adapter-hint <name>] [--top-k-experts <n>] [--top-k-tools <n>] [--threshold <f>] [--include-write] [--include-privileged] [--json]
 `;
 }
 
@@ -543,9 +561,18 @@ async function runServeCommand(args: ParsedArgs): Promise<void> {
   const providerId = parseDecisionProvider(
     stringFlag(args.flags, "provider") ?? process.env.LITEMCP_DECISION_PROVIDER?.trim(),
   );
+  const fallbackProvider = parseFallbackProvider(
+    stringFlag(args.flags, "fallback-provider") ??
+      process.env.LITEMCP_CASCADE_FALLBACK_PROVIDER?.trim(),
+  );
+  const cascadeThreshold = parseOptionalNumberFlag(args.flags, "cascade-threshold");
+  const cascadeMargin = parseOptionalNumberFlag(args.flags, "cascade-margin");
   const decisionProvider = providerId
     ? resolveDecisionProvider({
         provider: providerId,
+        fallbackProvider,
+        cascadeThreshold,
+        cascadeMargin,
         baseUrl: stringFlag(args.flags, "base-url"),
         model: stringFlag(args.flags, "model"),
       })
@@ -909,6 +936,9 @@ async function runRouteCommand(args: ParsedArgs): Promise<void> {
   if (!source) throw new Error("route requires --source <suite-or-index>");
 
   const providerId = parseDecisionProvider(stringFlag(args.flags, "provider"));
+  const fallbackProvider = parseFallbackProvider(stringFlag(args.flags, "fallback-provider"));
+  const cascadeThreshold = parseOptionalNumberFlag(args.flags, "cascade-threshold");
+  const cascadeMargin = parseOptionalNumberFlag(args.flags, "cascade-margin");
   const skillMode = parseSkillMode(stringFlag(args.flags, "skill-mode"));
   const adapterHint = stringFlag(args.flags, "adapter-hint")?.trim() || undefined;
   const topKExperts = parseOptionalNumberFlag(args.flags, "top-k-experts");
@@ -920,6 +950,9 @@ async function runRouteCommand(args: ParsedArgs): Promise<void> {
   const experts = buildExpertsFromSource(source);
   const provider = resolveDecisionProvider({
     provider: providerId,
+    fallbackProvider,
+    cascadeThreshold,
+    cascadeMargin,
     baseUrl: stringFlag(args.flags, "base-url"),
     model: stringFlag(args.flags, "model"),
   });
