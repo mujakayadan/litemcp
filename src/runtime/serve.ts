@@ -615,27 +615,44 @@ function sendJson(
   res.end(JSON.stringify(body));
 }
 
-function inferHubServerTiers(serverName: string): McpPermissionTier[] {
+function inferHubServerTiers(
+  serverName: string,
+  allServerNames: ReadonlySet<string>,
+  allToolsReadOnly = false,
+): McpPermissionTier[] {
   const lower = serverName.toLowerCase();
   if (lower.includes("privileged") || lower.includes("admin")) return ["privileged"];
   if (lower.includes("write") || lower.includes("mutate")) return ["write"];
   if (lower.includes("read")) return ["read"];
+  if (
+    allServerNames.has(`${lower}-write`) ||
+    allServerNames.has(`ops-${lower}-write`) ||
+    allServerNames.has(`${lower}-mutate`) ||
+    allServerNames.has(`ops-${lower}-mutate`)
+  ) {
+    return ["read"];
+  }
+  if (allToolsReadOnly) return ["read"];
   return ["write"];
 }
 
-function parseToolsListResult(rpcResponse: unknown): ExpertToolInfo[] {
+function parseToolsListResult(rpcResponse: unknown): {
+  tools: ExpertToolInfo[];
+  allReadOnly: boolean;
+} {
   if (!rpcResponse || typeof rpcResponse !== "object" || Array.isArray(rpcResponse)) {
-    return [];
+    return { tools: [], allReadOnly: false };
   }
   const rec = rpcResponse as Record<string, unknown>;
   const result = rec.result;
   if (!result || typeof result !== "object" || Array.isArray(result)) {
-    return [];
+    return { tools: [], allReadOnly: false };
   }
   const rawTools = (result as Record<string, unknown>).tools;
-  if (!Array.isArray(rawTools)) return [];
+  if (!Array.isArray(rawTools)) return { tools: [], allReadOnly: false };
 
   const tools: ExpertToolInfo[] = [];
+  let allReadOnly = true;
   for (const item of rawTools) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const toolObj = item as Record<string, unknown>;
@@ -647,13 +664,20 @@ function parseToolsListResult(rpcResponse: unknown): ExpertToolInfo[] {
       !Array.isArray(toolObj.inputSchema)
         ? (toolObj.inputSchema as Record<string, unknown>)
         : undefined;
+    const annotations =
+      toolObj.annotations &&
+      typeof toolObj.annotations === "object" &&
+      !Array.isArray(toolObj.annotations)
+        ? (toolObj.annotations as Record<string, unknown>)
+        : undefined;
+    if (annotations?.readOnlyHint !== true) allReadOnly = false;
     tools.push({
       name: toolObj.name,
       ...(description !== undefined ? { description } : {}),
       ...(inputSchema !== undefined ? { inputSchema } : {}),
     });
   }
-  return tools;
+  return { tools, allReadOnly: tools.length > 0 && allReadOnly };
 }
 
 const VALID_SKILL_MODES = new Set<SkillMode>(["full", "routed", "lora-hybrid"]);
@@ -763,9 +787,11 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
       return synthesizedExpertsCache;
     }
     const entries = [...handlers.entries()].sort(([a], [b]) => a.localeCompare(b));
+    const allServerNames = new Set(entries.map(([name]) => name.toLowerCase()));
     const experts = await Promise.all(
       entries.map(async ([name, handler]): Promise<McpExpert> => {
         let tools: ExpertToolInfo[] = [];
+        let allReadOnly = false;
         try {
           const response = await handler({
             jsonrpc: "2.0",
@@ -773,13 +799,15 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
             method: "tools/list",
             params: {},
           });
-          tools = parseToolsListResult(response);
+          const parsed = parseToolsListResult(response);
+          tools = parsed.tools;
+          allReadOnly = parsed.allReadOnly;
         } catch {
           tools = [];
         }
         return {
           name,
-          tiers: inferHubServerTiers(name),
+          tiers: inferHubServerTiers(name, allServerNames, allReadOnly),
           tools,
         };
       }),
