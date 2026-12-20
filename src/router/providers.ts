@@ -5,9 +5,11 @@ import type {
   DecisionScore,
 } from "./types.ts";
 
-const DEFAULT_JEV_BASE_URL = "https://api.jev.ai/v1/decisions";
+const DEFAULT_JEV_BASE_URL = "https://api.typesafe.ai/v1/systemone";
+const DEFAULT_JEV_MODEL = "jev-latest";
+const DEFAULT_CLEF_MODEL = "clef";
 const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
-const DEFAULT_GEMINI_MODEL = "gemini-decision-1";
+const DEFAULT_GEMINI_MODEL = "gemini-decision-2";
 const DEFAULT_OPENAI_ORCH_MODEL = "gpt-4o-mini";
 const DEFAULT_OPENAI_ORCH_TIMEOUT_MS = 5_000;
 
@@ -501,13 +503,15 @@ function parseEntryScore(id: string, raw: unknown): DecisionScore | undefined {
   const rec = asRecord(raw);
   if (!rec) return undefined;
   const rawProb =
-    typeof rec.probability === "number"
-      ? rec.probability
-      : typeof rec.score === "number"
-        ? rec.score
-        : typeof rec.value === "number"
-          ? rec.value
-          : undefined;
+    typeof rec.noul === "number"
+      ? rec.noul
+      : typeof rec.probability === "number"
+        ? rec.probability
+        : typeof rec.score === "number"
+          ? rec.score
+          : typeof rec.value === "number"
+            ? rec.value
+            : undefined;
   if (rawProb === undefined) return undefined;
   const confidence = typeof rec.confidence === "number" ? clampUnit(rec.confidence) : undefined;
   const choice = typeof rec.choice === "string" ? rec.choice : undefined;
@@ -529,7 +533,9 @@ function parseRemoteDecisionResponse(
     throw new Error(`${providerLabel} returned a non-object JSON payload`);
   }
 
-  const container = root.decisions ?? root.results ?? root.scores;
+  const unwrapped = asRecord(root.result) ?? root;
+  const container =
+    unwrapped.answers ?? unwrapped.decisions ?? unwrapped.results ?? unwrapped.scores;
   const scoreMap = new Map<string, DecisionScore>();
 
   if (Array.isArray(container)) {
@@ -558,12 +564,25 @@ export interface ClefDecisionProviderOptions {
   model?: string | undefined;
 }
 
+function buildQuestionMap(questions: DecisionQuestion[]): Record<string, Record<string, unknown>> {
+  const mapped: Record<string, Record<string, unknown>> = {};
+  for (const q of questions) {
+    mapped[q.id] = {
+      type: mapGeminiQuestionType(q.type),
+      instructions: q.instructions,
+      ...(q.options ? { options: q.options } : {}),
+    };
+  }
+  return mapped;
+}
+
 /** Create a Cloudflare/Clef decision provider backed by HTTP POST. */
 export function createClefDecisionProvider(opts: ClefDecisionProviderOptions): DecisionProvider {
   const baseUrl = opts.baseUrl.trim();
   if (!baseUrl) {
     throw new Error("Clef decision provider requires a non-empty baseUrl");
   }
+  const model = opts.model?.trim() || DEFAULT_CLEF_MODEL;
   return {
     id: "clef",
     async evaluate(input: string, questions: DecisionQuestion[]): Promise<DecisionScore[]> {
@@ -573,8 +592,11 @@ export function createClefDecisionProvider(opts: ClefDecisionProviderOptions): D
       if (opts.apiKey) {
         headers.authorization = `Bearer ${opts.apiKey}`;
       }
-      const body: Record<string, unknown> = { input, questions };
-      if (opts.model) body.model = opts.model;
+      const body: Record<string, unknown> = {
+        model,
+        state: input,
+        questions: buildQuestionMap(questions),
+      };
 
       const response = await fetch(baseUrl, {
         method: "POST",
@@ -596,18 +618,22 @@ export interface JevDecisionProviderOptions {
   model?: string | undefined;
 }
 
-/** Create a Jev decision API provider backed by Bearer-authenticated HTTP POST. */
+/** Create a TypeSafe AI Jev System One decision provider backed by Bearer-authenticated HTTP POST. */
 export function createJevDecisionProvider(opts: JevDecisionProviderOptions): DecisionProvider {
   const apiKey = opts.apiKey.trim();
   if (!apiKey) {
     throw new Error("Jev decision provider requires a non-empty apiKey");
   }
   const endpoint = opts.baseUrl?.trim() || DEFAULT_JEV_BASE_URL;
+  const model = opts.model?.trim() || DEFAULT_JEV_MODEL;
   return {
     id: "jev",
     async evaluate(input: string, questions: DecisionQuestion[]): Promise<DecisionScore[]> {
-      const body: Record<string, unknown> = { input, questions };
-      if (opts.model) body.model = opts.model;
+      const body: Record<string, unknown> = {
+        model,
+        state: input,
+        questions: buildQuestionMap(questions),
+      };
 
       const response = await fetch(endpoint, {
         method: "POST",
@@ -647,7 +673,7 @@ function mapGeminiQuestionType(type: DecisionQuestion["type"]): "noul" | "choice
   }
 }
 
-/** Create a Gemini Decisions API provider (`gemini-decision-1`, zero output tokens). */
+/** Create a Gemini Decisions API provider (`gemini-decision-2`, zero output tokens). */
 export function createGeminiDecisionProvider(
   opts: GeminiDecisionProviderOptions,
 ): DecisionProvider {
@@ -656,19 +682,11 @@ export function createGeminiDecisionProvider(
     throw new Error("Gemini decision provider requires a non-empty apiKey");
   }
   const model = opts.model?.trim() || DEFAULT_GEMINI_MODEL;
-  const endpoint =
-    opts.baseUrl?.trim() || `${DEFAULT_GEMINI_BASE_URL}/models/${encodeURIComponent(model)}:decide`;
+  const endpoint = opts.baseUrl?.trim() || `${DEFAULT_GEMINI_BASE_URL}/decisions`;
 
   return {
     id: "gemini-decision",
     async evaluate(input: string, questions: DecisionQuestion[]): Promise<DecisionScore[]> {
-      const mappedQuestions = questions.map((q) => ({
-        id: q.id,
-        type: mapGeminiQuestionType(q.type),
-        instructions: q.instructions,
-        ...(q.options ? { options: q.options } : {}),
-      }));
-
       const response = await fetch(endpoint, {
         method: "POST",
         headers: {
@@ -678,8 +696,7 @@ export function createGeminiDecisionProvider(
         body: JSON.stringify({
           model,
           input,
-          questions: mappedQuestions,
-          maxOutputTokens: 0,
+          questions: buildQuestionMap(questions),
         }),
       });
       if (!response.ok) {
