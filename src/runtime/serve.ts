@@ -9,6 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { appendFile, mkdir } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -28,6 +29,7 @@ import type {
   DecisionProvider,
   ExpertToolInfo,
   McpExpert,
+  RouteDecision,
   RouteRequest,
   SkillMode,
 } from "../router/types.ts";
@@ -78,6 +80,8 @@ export interface ServeHubOptions {
   decisionProvider?: DecisionProvider | undefined;
   defaultSkillMode?: SkillMode | undefined;
   defaultAdapterHint?: string | undefined;
+  /** Optional JSONL file path for privacy-safe routing telemetry (no raw query text). */
+  metricsPath?: string | undefined;
   requestTimeoutMs?: number | undefined;
   eventBus?: EventBus | undefined;
   webhookSecrets?: WebhookSecrets | undefined;
@@ -816,12 +820,46 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
     return experts;
   };
 
+  const metricsPath = options.metricsPath ? expandHomePath(options.metricsPath) : undefined;
+  let metricsDirReady = false;
+  const recordRouteMetric = (
+    decision: RouteDecision,
+    totalExperts: number,
+    source: "http" | "mcp",
+  ): void => {
+    if (!metricsPath) return;
+    const entry = {
+      ts: new Date().toISOString(),
+      source,
+      provider: decision.provider,
+      skillMode: decision.skillMode,
+      latencyMs: Number(decision.latencyMs.toFixed(2)),
+      totalExperts,
+      activatedExperts: decision.activatedExperts.map((e) => e.name),
+      activatedToolCount: decision.activatedExperts.reduce((acc, e) => acc + e.tools.length, 0),
+      includeSkillDocs: decision.includeSkillDocs,
+      requiresWrite: decision.policyFlags.requiresWrite,
+      requiresPrivileged: decision.policyFlags.requiresPrivileged,
+    };
+    const write = async () => {
+      if (!metricsDirReady) {
+        await mkdir(dirname(metricsPath), { recursive: true });
+        metricsDirReady = true;
+      }
+      await appendFile(metricsPath, `${JSON.stringify(entry)}\n`, "utf8");
+    };
+    void write().catch(() => {
+      // Telemetry is best-effort and must never fail routing requests.
+    });
+  };
+
   let routerCallSeq = 1;
   const metaRouterHandler = createMetaRouterHandler({
     getExperts: getRouterExperts,
     provider: decisionProvider,
     defaultSkillMode: options.defaultSkillMode,
     defaultAdapterHint: options.defaultAdapterHint,
+    onDecision: (decision, totalExperts) => recordRouteMetric(decision, totalExperts, "mcp"),
     invokeTool: async (serverName, toolName, toolArgs) => {
       const targetHandler = handlers.get(serverName);
       if (!targetHandler) {
@@ -1224,6 +1262,7 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
           },
           decisionProvider,
         );
+        recordRouteMetric(decision, experts.length, "http");
         sendJson(res, 200, decision);
       } catch (err) {
         sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
@@ -1464,6 +1503,7 @@ export async function runServeCli(options: {
   decisionProvider?: DecisionProvider | undefined;
   defaultSkillMode?: SkillMode | undefined;
   defaultAdapterHint?: string | undefined;
+  metricsPath?: string | undefined;
 }): Promise<void> {
   const loaded = await loadServeHandlersAndBackends(options.configPath);
   const envPortRaw = loaded.portEnv ? process.env[loaded.portEnv]?.trim() : undefined;
@@ -1483,6 +1523,8 @@ export async function runServeCli(options: {
   const defaultSkillMode = options.defaultSkillMode ?? envSkillMode;
   const defaultAdapterHint =
     options.defaultAdapterHint ?? (process.env.LITEMCP_ADAPTER_HINT?.trim() || undefined);
+  const metricsPath =
+    options.metricsPath ?? (process.env.LITEMCP_ROUTER_METRICS_FILE?.trim() || undefined);
   const parseEnvMs = (name: string): number | undefined => {
     const raw = process.env[name]?.trim();
     if (!raw) return undefined;
@@ -1507,6 +1549,7 @@ export async function runServeCli(options: {
     decisionProvider: options.decisionProvider,
     defaultSkillMode,
     defaultAdapterHint,
+    metricsPath,
     relayUrl,
     relayToken,
     webhookSecrets,
