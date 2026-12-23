@@ -293,7 +293,8 @@ function tomlString(value: string): string {
 }
 
 function renderCodexServerToml(server: CanonicalMcpServer, runtimeRoot: string): string {
-  const lines: string[] = [`[mcp_servers.${server.name}]`];
+  const name = server.name.replaceAll("-", "_");
+  const lines: string[] = [`[mcp_servers.${name}]`];
   if (server.command) {
     lines.push(`command = ${tomlString(resolveRootTokens(server.command, runtimeRoot))}`);
   }
@@ -304,18 +305,40 @@ function renderCodexServerToml(server: CanonicalMcpServer, runtimeRoot: string):
   if (server.cwd) {
     lines.push(`cwd = ${tomlString(resolveRootTokens(server.cwd, runtimeRoot))}`);
   }
+  const httpHeaders: Record<string, string> = {};
+  const envHttpHeaders: Record<string, string> = {};
   if (server.url) {
     lines.push(`url = ${tomlString(server.url)}`);
+    for (const [header, value] of Object.entries(server.headers ?? {})) {
+      const bearer = value.match(/^Bearer\s+\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/);
+      const envOnly = value.match(/^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/);
+      if (header.toLowerCase() === "authorization" && bearer?.[1]) {
+        lines.push(`bearer_token_env_var = ${tomlString(bearer[1])}`);
+      } else if (envOnly?.[1]) {
+        envHttpHeaders[header] = envOnly[1];
+      } else {
+        httpHeaders[header] = value;
+      }
+    }
+  }
+  if (server.disabled) {
+    lines.push("enabled = false");
   }
   if (server.env && Object.keys(server.env).length > 0) {
-    lines.push("", `[mcp_servers.${server.name}.env]`);
+    lines.push("", `[mcp_servers.${name}.env]`);
     for (const [key, val] of Object.entries(server.env)) {
       lines.push(`${key} = ${tomlString(val)}`);
     }
   }
-  if (server.headers && Object.keys(server.headers).length > 0) {
-    lines.push("", `[mcp_servers.${server.name}.http_headers]`);
-    for (const [key, val] of Object.entries(server.headers)) {
+  if (Object.keys(httpHeaders).length > 0) {
+    lines.push("", `[mcp_servers.${name}.http_headers]`);
+    for (const [key, val] of Object.entries(httpHeaders)) {
+      lines.push(`${key} = ${tomlString(val)}`);
+    }
+  }
+  if (Object.keys(envHttpHeaders).length > 0) {
+    lines.push("", `[mcp_servers.${name}.env_http_headers]`);
+    for (const [key, val] of Object.entries(envHttpHeaders)) {
       lines.push(`${key} = ${tomlString(val)}`);
     }
   }

@@ -76,6 +76,8 @@ export interface ServeHubOptions {
   port?: number | undefined;
   backends?: StdioBackendSpec[] | undefined;
   handlers?: Record<string, RpcHandler> | undefined;
+  /** Optional route aliases mapping declared MCP server names (e.g. `ops-models-read`) to mounted route names (e.g. `models`). */
+  aliases?: Record<string, string> | undefined;
   routerExperts?: McpExpert[] | undefined;
   decisionProvider?: DecisionProvider | undefined;
   defaultSkillMode?: SkillMode | undefined;
@@ -284,6 +286,7 @@ export function resolveOrCreateServeToken(
 export interface LoadedServeConfig {
   handlers: Record<string, RpcHandler>;
   backends: StdioBackendSpec[];
+  aliases: Record<string, string>;
   portEnv?: string | undefined;
   tokenFile?: string | undefined;
 }
@@ -500,7 +503,7 @@ export async function loadServeHandlersAndBackends(configPath: string): Promise<
   const backends = loadServeBackends(absPath);
   const suite = tryLoadSuiteManifest(absPath);
   if (!suite || suite.doc.hub === undefined) {
-    return { handlers: {}, backends };
+    return { handlers: {}, backends, aliases: {} };
   }
 
   const rawHub = suite.doc.hub;
@@ -564,7 +567,23 @@ export async function loadServeHandlersAndBackends(configPath: string): Promise<
     }
   }
 
-  return { handlers, backends, portEnv, tokenFile };
+  const mountedNames = new Set<string>([...Object.keys(handlers), ...backends.map((b) => b.name)]);
+  const aliases: Record<string, string> = {};
+  for (const pluginDir of discoverSuitePluginDirs(suite)) {
+    for (const server of readSuitePluginMcpServers(pluginDir)) {
+      if (!server.url || server.disabled || !ROUTE_NAME_RE.test(server.name)) continue;
+      if (!URL.canParse(server.url)) continue;
+      const urlPath = new URL(server.url).pathname;
+      const routeMatch = /^\/mcp\/([A-Za-z0-9._-]+)$/.exec(urlPath);
+      const target = routeMatch?.[1];
+      if (!target || target === server.name || !mountedNames.has(target)) continue;
+      if (!mountedNames.has(server.name) && !Object.hasOwn(aliases, server.name)) {
+        aliases[server.name] = target;
+      }
+    }
+  }
+
+  return { handlers, backends, aliases, portEnv, tokenFile };
 }
 
 function readHttpBodyBuffer(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Buffer> {
@@ -745,6 +764,7 @@ export interface ServeHubHandle {
 export function createServeHub(options: ServeHubOptions): ServeHubHandle {
   const backends = new Map<string, StdioMcpBackend>();
   const handlers = new Map<string, RpcHandler>();
+  const aliases = new Map<string, string>();
   const eventBus = options.eventBus ?? new EventBus();
   const webhookSecrets = options.webhookSecrets ?? {};
   const sseClients = new Set<ServerResponse>();
@@ -779,6 +799,29 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
     backends.set(spec.name, backend);
     handlers.set(spec.name, (msg) => backend.call(msg));
   }
+
+  for (const [alias, target] of Object.entries(options.aliases ?? {})) {
+    assertValidRouteName(alias, "aliases");
+    assertValidRouteName(target, "aliases");
+    if (handlers.has(target) && !handlers.has(alias)) {
+      aliases.set(alias, target);
+    }
+  }
+
+  const resolveHandler = (name: string): RpcHandler | undefined => {
+    const direct = handlers.get(name);
+    if (direct) return direct;
+    const aliased = aliases.get(name);
+    if (aliased) return handlers.get(aliased);
+    const hyphenated = name.replaceAll("_", "-");
+    if (hyphenated !== name) {
+      const normalizedDirect = handlers.get(hyphenated);
+      if (normalizedDirect) return normalizedDirect;
+      const normalizedAlias = aliases.get(hyphenated);
+      if (normalizedAlias) return handlers.get(normalizedAlias);
+    }
+    return undefined;
+  };
 
   const decisionProvider = options.decisionProvider ?? resolveDecisionProvider();
   let synthesizedExpertsCache: McpExpert[] | undefined;
@@ -861,7 +904,7 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
     defaultAdapterHint: options.defaultAdapterHint,
     onDecision: (decision, totalExperts) => recordRouteMetric(decision, totalExperts, "mcp"),
     invokeTool: async (serverName, toolName, toolArgs) => {
-      const targetHandler = handlers.get(serverName);
+      const targetHandler = resolveHandler(serverName);
       if (!targetHandler) {
         throw new Error(`Unknown MCP server "${serverName}"`);
       }
@@ -1089,10 +1132,15 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
       return;
     }
     if (req.method === "GET" && path === "/health") {
+      const sortedAliases =
+        aliases.size > 0
+          ? Object.fromEntries([...aliases.entries()].sort(([a], [b]) => a.localeCompare(b)))
+          : undefined;
       sendJson(res, 200, {
         pid: process.pid,
         port: req.socket.localPort,
         servers: [...handlers.keys()],
+        ...(sortedAliases ? { aliases: sortedAliases } : {}),
         idleMs: Date.now() - lastActivityAt,
         idleTimeoutMs: idleTimeoutMs ?? null,
         backendIdleTimeoutMs: backendIdleTimeoutMs ?? null,
@@ -1429,7 +1477,7 @@ export function createServeHub(options: ServeHubOptions): ServeHubHandle {
 
     const match = /^\/mcp\/([A-Za-z0-9._-]+)$/.exec(path);
     const serverName = match?.[1] ?? "";
-    const handle = serverName === "_router" ? metaRouterHandler : handlers.get(serverName);
+    const handle = serverName === "_router" ? metaRouterHandler : resolveHandler(serverName);
     if (!handle) {
       refuse(req, res, 404, "unknown server");
       return;
@@ -1546,6 +1594,7 @@ export async function runServeCli(options: {
     port,
     handlers: loaded.handlers,
     backends: loaded.backends,
+    aliases: loaded.aliases,
     decisionProvider: options.decisionProvider,
     defaultSkillMode,
     defaultAdapterHint,

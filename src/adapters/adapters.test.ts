@@ -980,4 +980,40 @@ process.stdin.on("end", () => {
       ),
     ).rejects.toThrow("Blocked destructive rm");
   });
+
+  it("emits bearer_token_env_var, env_http_headers, and normalized server names in Codex config.toml", () => {
+    const src = makeTempDir("litemcp-codex-toml-src-");
+    const out = makeTempDir("litemcp-codex-toml-out-");
+    mkdirSync(join(src, ".litemcp"), { recursive: true });
+    writeFileSync(
+      join(src, ".litemcp", "plugin.json"),
+      JSON.stringify({ name: "ops-models", version: "1.0.0", description: "Models" }),
+    );
+    writeFileSync(
+      join(src, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          "ops-models-read": {
+            url: "http://127.0.0.1:47821/mcp/models",
+            headers: {
+              Authorization: "Bearer ${env:OPS_MCP_TOKEN}",
+              "X-Tenant": "${env:OPS_TENANT}",
+              "X-Static": "v1",
+            },
+          },
+        },
+      }),
+    );
+
+    compilePlugin(readPlugin(src), { target: "codex", outDir: out });
+    const toml = readFileSync(join(out, ".codex", "config.toml"), "utf8");
+    expect(toml).toContain("[mcp_servers.ops_models_read]");
+    expect(toml).toContain('url = "http://127.0.0.1:47821/mcp/models"');
+    expect(toml).toContain('bearer_token_env_var = "OPS_MCP_TOKEN"');
+    expect(toml).toContain("[mcp_servers.ops_models_read.env_http_headers]");
+    expect(toml).toContain('X-Tenant = "OPS_TENANT"');
+    expect(toml).toContain("[mcp_servers.ops_models_read.http_headers]");
+    expect(toml).toContain('X-Static = "v1"');
+    expect(toml).not.toContain("Bearer ${env:OPS_MCP_TOKEN}");
+  });
 });
