@@ -1080,3 +1080,83 @@ it("appends privacy-safe JSONL router telemetry without storing raw query text",
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("discovers plugin MCP server aliases from suite.json and routes both canonical and plugin names", async () => {
+  const dir = makeTempDir("litemcp-serve-aliases-");
+  mkdirSync(join(dir, ".litemcp"), { recursive: true });
+  mkdirSync(join(dir, "plugins", "ops-models", ".litemcp"), { recursive: true });
+  writeFileSync(
+    join(dir, ".litemcp", "suite.json"),
+    JSON.stringify({
+      name: "demo-suite",
+      hub: { entry: "./hub.mjs" },
+      plugins: [{ name: "ops-models", source: "./plugins/ops-models" }],
+    }),
+  );
+  writeFileSync(
+    join(dir, "hub.mjs"),
+    `export function buildHubHandlers() {
+  return {
+    models: (msg) => ({ jsonrpc: "2.0", id: msg.id, result: { ok: true, route: "models" } }),
+  };
+}
+`,
+  );
+  writeFileSync(
+    join(dir, "plugins", "ops-models", ".litemcp", "plugin.json"),
+    JSON.stringify({ name: "ops-models", version: "1.0.0", description: "Models" }),
+  );
+  writeFileSync(
+    join(dir, "plugins", "ops-models", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        "ops-models-read": {
+          url: "http://127.0.0.1:47821/mcp/models",
+        },
+      },
+    }),
+  );
+
+  const loaded = await loadServeHandlersAndBackends(dir);
+  expect(loaded.aliases).toEqual({ "ops-models-read": "models" });
+
+  const token = "alias-test-token";
+  const hub = createServeHub({
+    token,
+    port: 0,
+    handlers: loaded.handlers,
+    backends: loaded.backends,
+    aliases: loaded.aliases,
+  });
+  await new Promise<void>((resolve) => hub.server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = hub.server.address();
+    if (!address || typeof address === "string") throw Error("Missing port");
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const healthRes = await fetch(`${baseUrl}/health`);
+    const health = (await healthRes.json()) as {
+      servers: string[];
+      aliases?: Record<string, string>;
+    };
+    expect(health.servers).toEqual(["models"]);
+    expect(health.aliases).toEqual({ "ops-models-read": "models" });
+
+    for (const routeName of ["models", "ops-models-read", "ops_models_read"]) {
+      const rpcRes = await fetch(`${baseUrl}/mcp/${routeName}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "ping" }),
+      });
+      expect(rpcRes.status).toBe(200);
+      const body = (await rpcRes.json()) as { result: { ok: boolean; route: string } };
+      expect(body.result).toEqual({ ok: true, route: "models" });
+    }
+  } finally {
+    await hub.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
