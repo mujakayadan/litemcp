@@ -35,7 +35,35 @@ import {
 } from "./adapters/gemini.ts";
 import { compileToOpenCode, isOpenCodePluginDir, readOpenCodePlugin } from "./adapters/opencode.ts";
 import { resolveLitemcpBinParts, writeJsonFile } from "./adapters/shared.ts";
+import { createLogger } from "./logger.ts";
 import type { CanonicalPlugin, CompileOptions, CompileResult, HarnessId } from "./types.ts";
+
+const log = createLogger("litemcp:compiler");
+
+function removeStalePluginDir(dir: string): void {
+  if (!existsSync(dir)) return;
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") {
+      throw err;
+    }
+    // Windows IDEs may hold a watch handle on an active plugin folder; clear inner files best-effort.
+    try {
+      for (const entry of readdirSync(dir)) {
+        try {
+          rmSync(join(dir, entry), { recursive: true, force: true });
+        } catch {
+          /* best-effort cleanup */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    log.warn("Could not remove locked stale plugin directory; continuing", { dir, code });
+  }
+}
 
 export interface PluginInspection {
   name: string;
@@ -218,9 +246,7 @@ export function compileSuite(
       plugin.targets.length > 0 &&
       !plugin.targets.includes(effectiveOptions.target)
     ) {
-      if (existsSync(pluginOutDir)) {
-        rmSync(pluginOutDir, { recursive: true, force: true });
-      }
+      removeStalePluginDir(pluginOutDir);
       continue;
     }
     compiledPlugins.push({ plugin, outDir: pluginOutDir });
