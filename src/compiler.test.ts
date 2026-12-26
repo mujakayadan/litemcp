@@ -67,4 +67,46 @@ describe("suite discovery and compilation", () => {
       entries: [{ path: "." }],
     });
   });
+
+  it("skips plugins whose manifest targets exclude the compiled harness and removes stale outputs", () => {
+    const suiteDir = makeTempDir("litemcp-targets-suite-");
+    const codexOut = makeTempDir("litemcp-targets-codex-");
+    const cursorOut = makeTempDir("litemcp-targets-cursor-");
+
+    mkdirSync(join(suiteDir, ".litemcp"), { recursive: true });
+    mkdirSync(join(suiteDir, "plugins", "shared", ".litemcp"), { recursive: true });
+    mkdirSync(join(suiteDir, "plugins", "cursor-only", ".litemcp"), { recursive: true });
+
+    writeFileSync(
+      join(suiteDir, ".litemcp", "suite.json"),
+      JSON.stringify({
+        name: "demo-suite",
+        plugins: [
+          { name: "shared", source: "./plugins/shared" },
+          { name: "cursor-only", source: "./plugins/cursor-only" },
+        ],
+      }),
+    );
+    writeFileSync(
+      join(suiteDir, "plugins", "shared", ".litemcp", "plugin.json"),
+      JSON.stringify({ name: "shared", version: "1.0.0" }),
+    );
+    writeFileSync(
+      join(suiteDir, "plugins", "cursor-only", ".litemcp", "plugin.json"),
+      JSON.stringify({ name: "cursor-only", version: "1.0.0", targets: ["cursor"] }),
+    );
+
+    // Pre-seed a stale compiled directory in codexOut to verify cleanup.
+    mkdirSync(join(codexOut, "cursor-only"), { recursive: true });
+    writeFileSync(join(codexOut, "cursor-only", "stale.txt"), "old");
+
+    const codexRes = compileSuite(suiteDir, { target: "codex", outDir: codexOut });
+    expect(codexRes.results.map((r) => r.pluginName)).toEqual(["shared"]);
+    expect(existsSync(join(codexOut, "shared"))).toBe(true);
+    expect(existsSync(join(codexOut, "cursor-only"))).toBe(false);
+
+    const cursorRes = compileSuite(suiteDir, { target: "cursor", outDir: cursorOut });
+    expect(cursorRes.results.map((r) => r.pluginName)).toEqual(["shared", "cursor-only"]);
+    expect(existsSync(join(cursorOut, "cursor-only"))).toBe(true);
+  });
 });

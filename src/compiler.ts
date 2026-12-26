@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   buildAntigravityDispatchTargets,
@@ -205,14 +205,24 @@ export function compileSuite(
   const useMultiplex =
     (effectiveOptions.target === "antigravity" || effectiveOptions.target === "cursor") &&
     effectiveOptions.multiplex === true;
+  const singleInput = pluginDirs.length === 1 && isSinglePluginInput(sourcePath);
   const compiledPlugins: Array<{ plugin: CanonicalPlugin; outDir: string }> = [];
   const results: CompileResult[] = [];
   for (const pluginDir of pluginDirs) {
     const plugin = readPlugin(pluginDir);
-    const pluginOutDir =
-      pluginDirs.length === 1 && isSinglePluginInput(sourcePath)
-        ? outDir
-        : join(outDir, plugin.name);
+    const pluginOutDir = singleInput ? outDir : join(outDir, plugin.name);
+    if (
+      !singleInput &&
+      effectiveOptions.target !== "canonical" &&
+      plugin.targets &&
+      plugin.targets.length > 0 &&
+      !plugin.targets.includes(effectiveOptions.target)
+    ) {
+      if (existsSync(pluginOutDir)) {
+        rmSync(pluginOutDir, { recursive: true, force: true });
+      }
+      continue;
+    }
     compiledPlugins.push({ plugin, outDir: pluginOutDir });
     results.push(
       compilePlugin(plugin, {
