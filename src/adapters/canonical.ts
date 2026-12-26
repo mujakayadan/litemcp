@@ -13,6 +13,7 @@ import type {
   CompileOptions,
   CompileResult,
   DiagnosticWarning,
+  HarnessId,
   RuleTrigger,
 } from "../types.ts";
 import {
@@ -248,6 +249,26 @@ function parseStringRecord(raw: unknown): Record<string, string> | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+const VALID_TARGET_HARNESSES = new Set<HarnessId>([
+  "canonical",
+  "cursor",
+  "antigravity",
+  "claude-code",
+  "codex",
+  "gemini-cli",
+  "opencode",
+  "copilot",
+]);
+
+function parseTargetHarnesses(raw: unknown): HarnessId[] | undefined {
+  const list = asStringArray(raw);
+  if (!list || list.length === 0) return undefined;
+  const filtered = list.filter((item): item is HarnessId =>
+    VALID_TARGET_HARNESSES.has(item as HarnessId),
+  );
+  return filtered.length > 0 ? [...new Set(filtered)] : undefined;
+}
+
 /** Read a canonical `.litemcp/` plugin directory into the canonical plugin representation. */
 export function readCanonicalPlugin(pluginDir: string): CanonicalPlugin {
   const sourceDir = resolve(pluginDir);
@@ -265,6 +286,7 @@ export function readCanonicalPlugin(pluginDir: string): CanonicalPlugin {
     homepage: asString(manifest.homepage),
     repository: parseRepository(manifest.repository),
     disabled: asBoolean(manifest.disabled),
+    targets: parseTargetHarnesses(manifest.targets),
     dependencies: parseStringRecord(manifest.dependencies),
     peerBinaries: asStringArray(manifest.peerBinaries),
     sourceDir,
@@ -389,6 +411,7 @@ export function compileToCanonical(
   if (plugin.homepage) manifest.homepage = plugin.homepage;
   if (plugin.repository) manifest.repository = plugin.repository;
   if (plugin.disabled !== undefined) manifest.disabled = plugin.disabled;
+  if (plugin.targets && plugin.targets.length > 0) manifest.targets = plugin.targets;
   if (plugin.dependencies && Object.keys(plugin.dependencies).length > 0) {
     manifest.dependencies = plugin.dependencies;
   }

@@ -104,6 +104,8 @@ export interface CanonicalPlugin {
   homepage?: string | undefined;
   repository?: RepositoryInfo | undefined;
   disabled?: boolean | undefined;
+  /** Optional allowlist of target harnesses this plugin should compile to (empty/omitted = all). */
+  targets?: HarnessId[] | undefined;
   dependencies?: Record<string, string> | undefined;
   peerBinaries?: string[] | undefined;
   sourceDir: string;
