@@ -34,7 +34,12 @@ import {
   readGeminiCliPlugin,
 } from "./adapters/gemini.ts";
 import { compileToOpenCode, isOpenCodePluginDir, readOpenCodePlugin } from "./adapters/opencode.ts";
-import { resolveLitemcpBinParts, writeJsonFile } from "./adapters/shared.ts";
+import {
+  asString,
+  readJsonObject,
+  resolveLitemcpBinParts,
+  writeJsonFile,
+} from "./adapters/shared.ts";
 import { createLogger } from "./logger.ts";
 import type { CanonicalPlugin, CompileOptions, CompileResult, HarnessId } from "./types.ts";
 
@@ -82,14 +87,64 @@ export interface SuiteCompileResult {
   results: CompileResult[];
 }
 
+function hasExplicitPluginManifest(dir: string): boolean {
+  return (
+    isCanonicalPluginDir(dir) ||
+    existsSync(join(dir, ".cursor-plugin", "plugin.json")) ||
+    existsSync(join(dir, ".claude-plugin", "plugin.json")) ||
+    existsSync(join(dir, ".codex-plugin", "plugin.json")) ||
+    isGeminiCliPluginDir(dir) ||
+    isAntigravityPluginDir(dir)
+  );
+}
+
+function discoverMarketplaceManifestPlugins(rootDir: string): string[] | undefined {
+  const candidates = [
+    join(rootDir, ".cursor-plugin", "marketplace.json"),
+    join(rootDir, ".claude-plugin", "marketplace.json"),
+    join(rootDir, ".agents", "plugins", "marketplace.json"),
+  ];
+  for (const manifestPath of candidates) {
+    if (!existsSync(manifestPath)) continue;
+    const doc = readJsonObject(manifestPath);
+    const plugins = Array.isArray(doc.plugins) ? doc.plugins : [];
+    const dirs: string[] = [];
+    for (const entry of plugins) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const rawSource = (entry as Record<string, unknown>).source;
+      const relPath =
+        asString(rawSource) ??
+        (rawSource && typeof rawSource === "object" && !Array.isArray(rawSource)
+          ? asString((rawSource as Record<string, unknown>).path)
+          : undefined);
+      if (!relPath) continue;
+      const target = resolve(rootDir, relPath);
+      if (existsSync(target)) dirs.push(target);
+    }
+    return dirs;
+  }
+  return undefined;
+}
+
+function listCandidateChildDirs(parentDir: string): string[] {
+  return readdirSync(parentDir, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules",
+    )
+    .map((entry) => join(parentDir, entry.name));
+}
+
 /** Detect source harness format of a plugin directory. */
 export function detectPluginHarness(pluginDir: string): HarnessId {
   const dir = resolve(pluginDir);
   if (isCanonicalPluginDir(dir)) return "canonical";
   if (existsSync(join(dir, ".cursor-plugin", "plugin.json"))) return "cursor";
-  if (isClaudeCodePluginDir(dir)) return "claude-code";
+  if (existsSync(join(dir, ".claude-plugin", "plugin.json"))) return "claude-code";
+  if (existsSync(join(dir, ".codex-plugin", "plugin.json"))) return "codex";
   if (isGeminiCliPluginDir(dir)) return "gemini-cli";
   if (isAntigravityPluginDir(dir)) return "antigravity";
+  if (isClaudeCodePluginDir(dir)) return "claude-code";
   if (isOpenCodePluginDir(dir)) return "opencode";
   if (isCopilotPluginDir(dir)) return "copilot";
   if (isCodexPluginDir(dir)) return "codex";
@@ -140,25 +195,45 @@ export function discoverPlugins(sourcePath: string): string[] {
     return discoverCanonicalSuitePlugins(dir);
   }
 
+  const marketplacePlugins = discoverMarketplaceManifestPlugins(dir);
+  if (marketplacePlugins !== undefined) {
+    return marketplacePlugins;
+  }
+
+  if (hasExplicitPluginManifest(dir)) {
+    return [dir];
+  }
+
   const canonicalSuitePlugins = discoverCanonicalSuitePlugins(dir);
   if (canonicalSuitePlugins.length > 0) {
     return canonicalSuitePlugins;
   }
 
-  if (isCursorPluginDir(dir) || isAntigravityPluginDir(dir)) {
+  const cursorMarketplacePlugins = discoverCursorMarketplacePlugins(dir);
+  if (cursorMarketplacePlugins.length > 0) {
+    return cursorMarketplacePlugins;
+  }
+
+  const pluginsSubdir = join(dir, "plugins");
+  if (existsSync(pluginsSubdir)) {
+    const suitePlugins = listCandidateChildDirs(pluginsSubdir).filter((child) =>
+      isSinglePluginInput(child),
+    );
+    if (suitePlugins.length > 0) {
+      return suitePlugins;
+    }
+  }
+
+  const candidateChildren = listCandidateChildDirs(dir);
+  if (candidateChildren.some((child) => hasExplicitPluginManifest(child))) {
+    return candidateChildren.filter((child) => isSinglePluginInput(child));
+  }
+
+  if (isSinglePluginInput(dir)) {
     return [dir];
   }
 
-  const marketplacePlugins = discoverCursorMarketplacePlugins(dir);
-  if (marketplacePlugins.length > 0) {
-    return marketplacePlugins;
-  }
-
-  const children = readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => join(dir, entry.name))
-    .filter((child) => isSinglePluginInput(child));
-  return children;
+  return candidateChildren.filter((child) => isSinglePluginInput(child));
 }
 
 /** Summarize the components of a canonical plugin without modifying disk. */
@@ -233,7 +308,8 @@ export function compileSuite(
   const useMultiplex =
     (effectiveOptions.target === "antigravity" || effectiveOptions.target === "cursor") &&
     effectiveOptions.multiplex === true;
-  const singleInput = pluginDirs.length === 1 && isSinglePluginInput(sourcePath);
+  const resolvedSource = resolve(sourcePath);
+  const singleInput = pluginDirs.length === 1 && pluginDirs[0] === resolvedSource;
   const compiledPlugins: Array<{ plugin: CanonicalPlugin; outDir: string }> = [];
   const results: CompileResult[] = [];
   for (const pluginDir of pluginDirs) {
