@@ -41,9 +41,20 @@ const RULE_BYTES_CAP = 24_000;
 const EDIT_TOOL_MATCHER =
   "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file";
 
+const NESTED_MANIFEST_DIRS = new Set([
+  ".claude-plugin",
+  ".codex-plugin",
+  ".cursor-plugin",
+  ".litemcp",
+]);
+
 /** Detect whether a directory is an Antigravity native plugin. */
 export function isAntigravityPluginDir(dir: string): boolean {
-  return existsSync(join(dir, "plugin.json")) && !existsSync(join(dir, ".cursor-plugin"));
+  const resolved = resolve(dir);
+  if (NESTED_MANIFEST_DIRS.has(basename(resolved))) {
+    return false;
+  }
+  return existsSync(join(resolved, "plugin.json")) && !existsSync(join(resolved, ".cursor-plugin"));
 }
 
 function mapAntigravityEvent(

@@ -12,9 +12,12 @@ import type {
   McpVariable,
 } from "../types.ts";
 import {
+  asString,
   copyPluginRuntime,
   ensureDir,
+  parseAuthor,
   readCommandMarkdownSkills,
+  readJsonObject,
   readSkillsDirectory,
   resolveRootTokens,
   toReadableTitle,
@@ -252,6 +255,19 @@ function renderCodexAgentToml(agent: CanonicalAgent): string {
 /** Read a Codex bundle directory into the canonical plugin representation. */
 export function readCodexPlugin(pluginDir: string): CanonicalPlugin {
   const sourceDir = resolve(pluginDir);
+  const manifestPath = join(sourceDir, ".codex-plugin", "plugin.json");
+  const manifest = existsSync(manifestPath) ? readJsonObject(manifestPath) : {};
+  const rawInterface =
+    manifest.interface &&
+    typeof manifest.interface === "object" &&
+    !Array.isArray(manifest.interface)
+      ? (manifest.interface as Record<string, unknown>)
+      : undefined;
+  const developerName = asString(rawInterface?.developerName);
+  const author =
+    parseAuthor(manifest.author) ??
+    (developerName && developerName !== "litemcp" ? { name: developerName } : undefined);
+
   const tomlPath = join(sourceDir, ".codex", "config.toml");
   const pluginMcpPath = join(sourceDir, ".mcp.json");
   const mcpServers = existsSync(pluginMcpPath)
@@ -277,7 +293,11 @@ export function readCodexPlugin(pluginDir: string): CanonicalPlugin {
   ];
 
   return {
-    name: basename(sourceDir),
+    name: asString(manifest.name) ?? basename(sourceDir),
+    displayName: asString(rawInterface?.displayName),
+    version: asString(manifest.version),
+    description: asString(manifest.description),
+    author,
     sourceDir,
     sourceHarness: "codex",
     mcpServers,
